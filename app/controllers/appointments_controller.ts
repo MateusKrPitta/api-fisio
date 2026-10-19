@@ -33,6 +33,7 @@ export default class AppointmentsController {
       if (financialRecord) {
         financialRecord.status = 'cancelado'
         financialRecord.paidAt = null
+        if (appointment.userId) financialRecord.userId = appointment.userId
         await financialRecord.save()
       } else {
         await FinancialRecord.create({
@@ -68,6 +69,7 @@ export default class AppointmentsController {
         financialRecord.status = 'baixado'
         if (sessionRate > 0) financialRecord.amount = sessionRate
         financialRecord.date = appointment.date
+        if (appointment.userId) financialRecord.userId = appointment.userId
         financialRecord.paidAt = financialRecord.paidAt || DateTime.now()
         await financialRecord.save()
       }
@@ -91,6 +93,7 @@ export default class AppointmentsController {
         financialRecord.status = 'pendente'
         if (sessionRate > 0) financialRecord.amount = sessionRate
         financialRecord.date = appointment.date
+        if (appointment.userId) financialRecord.userId = appointment.userId
         financialRecord.paidAt = null
         await financialRecord.save()
       }
@@ -334,6 +337,17 @@ export default class AppointmentsController {
 
     const targetUserId = userId ? Number(userId) : appointment.userId
 
+    // Bloqueio: não alterar data ou horário de atendimento já finalizado
+    if (appointment.status === 'finalizado') {
+      const isDateChanged = date && date !== appointment.date.toISODate()
+      const isTimeChanged = startTime && startTime !== appointment.startTime
+      if (isDateChanged || isTimeChanged) {
+        return response.badRequest({
+          error: 'Não é permitido alterar a data ou o horário de um atendimento que já foi finalizado/realizado.'
+        })
+      }
+    }
+
     // Check conflict if date or time changed
     if ((date && date !== appointment.date.toISODate()) || (startTime && startTime !== appointment.startTime) || (userId && Number(userId) !== appointment.userId)) {
       const targetDate = date || appointment.date.toISODate()!
@@ -429,6 +443,7 @@ export default class AppointmentsController {
       financialRecord.status = 'baixado'
       if (finalAmount > 0) financialRecord.amount = finalAmount
       if (paymentMethod) financialRecord.paymentMethod = paymentMethod
+      if (appointment.userId) financialRecord.userId = appointment.userId
       financialRecord.paidAt = financialRecord.paidAt || DateTime.now()
       await financialRecord.save()
     }
@@ -460,8 +475,34 @@ export default class AppointmentsController {
 
     await bouncer.with(AppointmentPolicy).authorize('delete', appointment)
 
-    // Delete associated financial record
-    await FinancialRecord.query().where('appointment_id', appointment.id).delete()
+    // Bloqueio 1: Atendimento marcado como atendido / finalizado
+    if (appointment.status === 'finalizado') {
+      return response.badRequest({
+        error: 'Não é permitido excluir um atendimento que já foi marcado como realizado/atendido. Se necessário, altere seu status para cancelado ou registre uma justificativa.'
+      })
+    }
+
+    // Bloqueio 2: Atendimento com registro clínico (anotações de prontuário ou fotos)
+    const hasNotes = appointment.notes && appointment.notes.trim().length > 0 && !appointment.notes.trim().startsWith('Sessão ')
+    const hasImages = Array.isArray(appointment.images) && appointment.images.length > 0
+    if (hasNotes || hasImages) {
+      return response.badRequest({
+        error: 'Este atendimento possui registros de evolução clínica ou imagens anexadas no prontuário. Por segurança médica e legal, ele não pode ser excluído.'
+      })
+    }
+
+    // Bloqueio 3: Lançamento financeiro já baixado / pago
+    const financialRecord = await FinancialRecord.query().where('appointment_id', appointment.id).first()
+    if (financialRecord && financialRecord.status === 'baixado') {
+      return response.badRequest({
+        error: 'Não é permitido excluir este agendamento pois o lançamento financeiro vinculado já foi quitado/baixado. Faça o estorno financeiro antes se necessário.'
+      })
+    }
+
+    // Se passou pelas validações, é um agendamento pendente: exclui o lançamento financeiro pendente e o agendamento
+    if (financialRecord) {
+      await financialRecord.delete()
+    }
 
     await appointment.delete()
     return response.noContent()

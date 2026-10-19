@@ -67,9 +67,9 @@ export default class PatientsController {
     const query = Patient.query()
       .where('id', params.id)
       .preload('template')
-      .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'email'))
+      .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'email', 'crefito'))
       .preload('appointments', (aQuery) =>
-        aQuery.orderBy('date', 'desc').orderBy('start_time', 'desc').limit(50)
+        aQuery.orderBy('date', 'asc').orderBy('start_time', 'asc').limit(100)
       )
 
     this.applyScope(query, user)
@@ -102,7 +102,7 @@ export default class PatientsController {
     const limit = Number(request.input('limit', 5)) || 5
     const status = String(request.input('status', 'all')).toLowerCase() // 'all' | 'pending' | 'completed'
 
-    const patientQuery = Patient.query().where('id', patientId)
+    const patientQuery = Patient.query().where('id', patientId).preload('user', (uQuery) => uQuery.select('id', 'full_name', 'email', 'crefito'))
     this.applyScope(patientQuery, user)
     const patient = await patientQuery.first()
 
@@ -141,6 +141,7 @@ export default class PatientsController {
     // Query for paginated list
     const query = Appointment.query()
       .where('patient_id', patientId)
+      .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'email', 'crefito'))
       .orderBy('date', 'asc')
       .orderBy('start_time', 'asc')
 
@@ -170,6 +171,8 @@ export default class PatientsController {
         fullName: patient.name,
         phone: patient.phone,
         cpf: patient.cpf,
+        professionalName: patient.user?.fullName || null,
+        professionalCrefito: patient.user?.crefito || null,
       },
       counts: {
         total: totalCount,
@@ -190,6 +193,8 @@ export default class PatientsController {
           images: a.images || [],
           hasEvolution: hasEvol,
           has_evolution: hasEvol,
+          professionalName: a.user?.fullName || null,
+          professionalCrefito: a.user?.crefito || null,
         }
       }),
       meta: paginated.getMeta(),
@@ -239,7 +244,11 @@ export default class PatientsController {
 
     // Process recurring appointment schedule plan if provided
     if (schedulePlan) {
-      await this.generateRecurringAppointments(patient, schedulePlan, assignedUserId, user)
+      try {
+        await this.generateRecurringAppointments(patient, schedulePlan, assignedUserId, user)
+      } catch (err: any) {
+        return response.badRequest({ error: err.message })
+      }
     }
 
     await patient.load('template')
@@ -273,6 +282,8 @@ export default class PatientsController {
     const startDate = DateTime.fromISO(schedulePlan.startDate)
     if (!startDate.isValid) return
 
+    const endDate = schedulePlan.endDate ? DateTime.fromISO(schedulePlan.endDate) : null
+
     const specialty = schedulePlan.specialty || 'Atendimento Fisioterapêutico'
     const planTemplateId = schedulePlan.templateId ? Number(schedulePlan.templateId) : patient.templateId
 
@@ -295,13 +306,43 @@ export default class PatientsController {
 
     if (Object.keys(slotsByWeekday).length === 0) return
 
+    // Limpeza inteligente de transição de plano:
+    // Se o paciente já possui agendamentos futuros PENDENTES a partir da data de início informada (startDate),
+    // removemos apenas os agendamentos que ainda não foram atendidos (status pendente e sem evolução clínica)
+    // junto com seus respectivos lançamentos financeiros pendentes.
+    // Todos os atendimentos anteriores ou já finalizados continuam 100% PRESERVADOS e intocáveis!
+    const futurePendingApps = await Appointment.query()
+      .where('patient_id', patient.id)
+      .where('date', '>=', startDate.toISODate()!)
+      .where('status', 'pendente')
+
+    const appsToRemove = futurePendingApps.filter((app) => {
+      const hasNotes = app.notes && app.notes.trim().length > 0 && !app.notes.trim().startsWith('Sessão ')
+      const hasImages = Array.isArray(app.images) && app.images.length > 0
+      return !hasNotes && !hasImages
+    })
+
+    if (appsToRemove.length > 0) {
+      const idsToRemove = appsToRemove.map((a) => a.id)
+      await FinancialRecord.query()
+        .whereIn('appointment_id', idsToRemove)
+        .where('status', 'pendente')
+        .delete()
+      await Appointment.query().whereIn('id', idsToRemove).delete()
+    }
+
     const appointmentsToCreate: any[] = []
+    const conflicts: { date: string; time: string; patientName: string }[] = []
     let currentDate = startDate
     let sessionsCount = 0
     let daysChecked = 0
     const MAX_DAYS = 365
 
-    while (sessionsCount < totalSessions && daysChecked < MAX_DAYS) {
+    while (
+      sessionsCount < totalSessions &&
+      daysChecked < MAX_DAYS &&
+      (!endDate || currentDate <= endDate)
+    ) {
       const luxonWeekday = currentDate.weekday // 1 = Mon ... 7 = Sun
       const slot = slotsByWeekday[luxonWeekday]
 
@@ -311,16 +352,24 @@ export default class PatientsController {
           .where('user_id', targetUserId)
           .where('date', dateIso)
           .whereNotIn('status', ['cancelado', 'desmarcado', 'ausente'])
+          .preload('patient')
 
-        let hasConflict = false
+        let conflictingApp: Appointment | null = null
         for (const app of existingAppointments) {
           if (checkTimeOverlap(slot.startTime, slot.endTime, app.startTime, app.endTime)) {
-            hasConflict = true
+            conflictingApp = app
             break
           }
         }
 
-        if (!hasConflict) {
+        if (conflictingApp) {
+          const patientName = conflictingApp.patient?.fullName || conflictingApp.patient?.name || 'outro paciente'
+          conflicts.push({
+            date: currentDate.toFormat('dd/MM/yyyy'),
+            time: `${slot.startTime} - ${slot.endTime}`,
+            patientName,
+          })
+        } else {
           appointmentsToCreate.push({
             userId: targetUserId,
             companyId: patient.companyId || currentUser.companyId || null,
@@ -337,6 +386,17 @@ export default class PatientsController {
       }
       currentDate = currentDate.plus({ days: 1 })
       daysChecked++
+    }
+
+    if (conflicts.length > 0) {
+      const details = conflicts.slice(0, 3).map((c) => `${c.date} (${c.time}) com ${c.patientName}`).join(', ')
+      const extra = conflicts.length > 3 ? ` e mais ${conflicts.length - 3} data(s)` : ''
+      throw new Error(`Conflito de Horário: Já existem atendimentos agendados para este profissional em: ${details}${extra}. Não é permitido sobrepor agendamentos.`)
+    }
+
+    if (sessionsCount < totalSessions) {
+      const limitText = endDate && endDate.isValid ? ` até ${endDate.toFormat('dd/MM/yyyy')}` : ''
+      throw new Error(`Não foi possível agendar todas as ${totalSessions} sessões no período solicitado${limitText}. Foram encontradas apenas ${sessionsCount} datas disponíveis para os dias da semana selecionados.`)
     }
 
     if (appointmentsToCreate.length > 0) {
@@ -401,12 +461,38 @@ export default class PatientsController {
     if (payload.phone) patient.phone = payload.phone
     if (payload.email !== undefined) patient.email = payload.email || null
     if (payload.notes !== undefined) patient.notes = payload.notes || null
-    if (sessionRateRaw !== undefined) patient.sessionRate = Number(sessionRateRaw) || 0
+
+    if (sessionRateRaw !== undefined) {
+      const newRate = Number(sessionRateRaw) || 0
+      patient.sessionRate = newRate
+      // Atualiza lançamentos financeiros pendentes futuros com o novo valor da sessão
+      await FinancialRecord.query()
+        .where('patient_id', patient.id)
+        .where('status', 'pendente')
+        .update({ amount: newRate })
+    }
+
     if (maritalStatus !== undefined) patient.maritalStatus = maritalStatus || null
     if (emergencyContact !== undefined) patient.emergencyContact = emergencyContact || null
     if (templateId !== undefined) patient.templateId = templateId ? Number(templateId) : null
+
     if (assignedUserId && (user.role === 'superadmin' || user.role === 'clinic_admin' || user.role === 'secretary')) {
-      patient.userId = Number(assignedUserId)
+      const newUserId = Number(assignedUserId)
+      if (patient.userId !== newUserId) {
+        patient.userId = newUserId
+        // Sincroniza profissional nos atendimentos futuros pendentes e seus registros financeiros
+        const todayIso = DateTime.now().toISODate()!
+        const pendingAppointments = await Appointment.query()
+          .where('patient_id', patient.id)
+          .where('status', 'pendente')
+          .where('date', '>=', todayIso)
+
+        if (pendingAppointments.length > 0) {
+          const appIds = pendingAppointments.map((a) => a.id)
+          await Appointment.query().whereIn('id', appIds).update({ userId: newUserId })
+          await FinancialRecord.query().whereIn('appointment_id', appIds).where('status', 'pendente').update({ userId: newUserId })
+        }
+      }
     }
 
     await patient.save()
@@ -417,7 +503,11 @@ export default class PatientsController {
         ? Number(assignedUserId)
         : (patient.userId || user.id)
 
-      await this.generateRecurringAppointments(patient, schedulePlan, targetUserId, user)
+      try {
+        await this.generateRecurringAppointments(patient, schedulePlan, targetUserId, user)
+      } catch (err: any) {
+        return response.badRequest({ error: err.message })
+      }
     }
 
     await patient.load('template')
