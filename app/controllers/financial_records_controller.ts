@@ -1,6 +1,7 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import FinancialRecord from '#models/financial_record'
 import Appointment from '#models/appointment'
+import Patient from '#models/patient'
 import User from '#models/user'
 import Company from '#models/company'
 import { DateTime } from 'luxon'
@@ -15,11 +16,11 @@ export default class FinancialRecordsController {
       return { allowed: true, plan: 'gold' }
     }
     if (!user.companyId) {
-      return { allowed: true, plan: 'gold' }
+      return { allowed: false, plan: 'bronze' }
     }
     const company = await Company.find(user.companyId)
     if (!company) {
-      return { allowed: true, plan: 'bronze' }
+      return { allowed: false, plan: 'bronze' }
     }
     const plan = (company.plan || 'bronze').toLowerCase()
     const allowed = plan === 'silver' || plan === 'gold'
@@ -334,8 +335,39 @@ export default class FinancialRecordsController {
       'date',
     ])
 
+    if (user.role !== 'superadmin' && user.role !== 'clinic_admin') {
+      return response.forbidden({ error: 'Apenas administradores podem lançar movimentações financeiras.' })
+    }
+
     if (!title || amount === undefined || !date) {
       return response.badRequest({ error: 'Título, valor e data são obrigatórios.' })
+    }
+
+    const numericAmount = Number(amount)
+    if (!Number.isFinite(numericAmount) || numericAmount < 0) {
+      return response.badRequest({ error: 'Valor financeiro inválido.' })
+    }
+
+    // Validação multi-tenant das chaves estrangeiras para evitar IDOR cross-tenant
+    if (user.role !== 'superadmin') {
+      if (patientId) {
+        const targetPatient = await Patient.find(Number(patientId))
+        if (!targetPatient || (user.companyId && targetPatient.companyId !== user.companyId)) {
+          return response.forbidden({ error: 'Paciente inválido ou pertencente a outra clínica.' })
+        }
+      }
+      if (recipientUserId) {
+        const targetRecipient = await User.find(Number(recipientUserId))
+        if (!targetRecipient || (user.companyId && targetRecipient.companyId !== user.companyId)) {
+          return response.forbidden({ error: 'Profissional destinatário inválido ou pertencente a outra clínica.' })
+        }
+      }
+      if (appointmentId) {
+        const targetApp = await Appointment.find(Number(appointmentId))
+        if (!targetApp || (user.companyId && targetApp.companyId !== user.companyId)) {
+          return response.forbidden({ error: 'Agendamento inválido ou pertencente a outra clínica.' })
+        }
+      }
     }
 
     const recordType = type || 'receita'
@@ -449,10 +481,24 @@ export default class FinancialRecordsController {
     }
 
     if (title) record.title = title
-    if (amount !== undefined) record.amount = Number(amount) || 0
+    if (amount !== undefined) {
+      const numericAmount = Number(amount)
+      if (!Number.isFinite(numericAmount) || numericAmount < 0) {
+        return response.badRequest({ error: 'Valor financeiro inválido.' })
+      }
+      record.amount = numericAmount
+    }
     if (type) record.type = type
     if (category !== undefined) record.category = category
-    if (recipientUserId !== undefined) record.recipientUserId = recipientUserId ? Number(recipientUserId) : null
+    if (recipientUserId !== undefined) {
+      if (recipientUserId && user.role !== 'superadmin') {
+        const targetRecipient = await User.find(Number(recipientUserId))
+        if (!targetRecipient || (user.companyId && targetRecipient.companyId !== user.companyId)) {
+          return response.forbidden({ error: 'Profissional destinatário inválido ou pertencente a outra clínica.' })
+        }
+      }
+      record.recipientUserId = recipientUserId ? Number(recipientUserId) : null
+    }
     if (referenceMonth !== undefined) record.referenceMonth = referenceMonth
     if (paymentMethod) record.paymentMethod = paymentMethod
     if (date) record.date = typeof date === 'string' ? DateTime.fromISO(date) : date
@@ -524,6 +570,10 @@ export default class FinancialRecordsController {
    */
   async payrollPreview({ auth, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
+
+    if (user.role !== 'superadmin' && user.role !== 'clinic_admin') {
+      return response.forbidden({ error: 'Apenas administradores podem visualizar a folha de pagamento.' })
+    }
 
     const { allowed, plan } = await this.checkPlanAllowance(user)
     if (!allowed) {
@@ -704,6 +754,9 @@ export default class FinancialRecordsController {
 
       const targetUser = await User.find(recipientId)
       if (!targetUser) continue
+      if (user.role !== 'superadmin' && (!user.companyId || targetUser.companyId !== user.companyId)) {
+        continue
+      }
 
       let existingRecordQuery = FinancialRecord.query()
         .where('recipient_user_id', recipientId)

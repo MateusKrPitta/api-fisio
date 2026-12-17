@@ -60,8 +60,12 @@ export default class SubscriptionInvoicesController {
     const user = auth.user!
     const isSuper = user.role === 'superadmin'
 
-    const page = request.input('page', 1)
-    const limit = request.input('limit', 15)
+    if (!isSuper && user.role !== 'clinic_admin') {
+      return response.status(403).json({ error: 'Apenas administradores podem acessar as faturas da assinatura.' })
+    }
+
+    const page = Math.max(1, Number(request.input('page', 1)) || 1)
+    const limit = Math.min(100, Math.max(1, Number(request.input('limit', 15)) || 15))
     const status = request.input('status')
     const companyId = request.input('companyId')
     const search = request.input('search')
@@ -161,7 +165,7 @@ export default class SubscriptionInvoicesController {
         })
       }
 
-      if (user.role !== 'superadmin' && user.companyId !== invoice.companyId) {
+      if (user.role !== 'superadmin' && (user.role !== 'clinic_admin' || user.companyId !== invoice.companyId)) {
         return response.status(403).json({
           error: 'Acesso não autorizado a esta fatura.',
           message: 'Acesso não autorizado a esta fatura.',
@@ -208,14 +212,25 @@ export default class SubscriptionInvoicesController {
         })
       }
 
-      if (user.role !== 'superadmin' && user.companyId !== invoice.companyId) {
+      if (user.role !== 'superadmin' && (user.role !== 'clinic_admin' || user.companyId !== invoice.companyId)) {
         return response.status(403).json({
           error: 'Acesso não autorizado.',
           message: 'Acesso não autorizado.',
         })
       }
 
-      const backUrl = request.input('backUrl')
+      const rawBackUrl = request.input('backUrl')
+      let backUrl: string | undefined = undefined
+      if (typeof rawBackUrl === 'string' && rawBackUrl.trim()) {
+        try {
+          const parsedUrl = new URL(rawBackUrl.trim())
+          if (parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'http:') {
+            backUrl = parsedUrl.toString()
+          }
+        } catch {
+          backUrl = undefined
+        }
+      }
 
       const preference = await MercadoPagoService.createCheckoutPreference(invoice, invoice.company, backUrl)
       return response.status(200).json({

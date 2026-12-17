@@ -68,6 +68,7 @@ export default class FormTemplatesController {
     const modules = moduleIds.length > 0
       ? await CustomModule.query()
           .whereIn('id', moduleIds)
+          .where('user_id', user.id)
           .preload('fields', (q) => q.orderBy('sort_order', 'asc'))
       : []
 
@@ -88,11 +89,23 @@ export default class FormTemplatesController {
       return response.badRequest({ error: 'O título da Ficha Técnica é obrigatório.' })
     }
 
+    const parsedIds: number[] = Array.isArray(moduleIds)
+      ? moduleIds.map(Number).filter((n) => !isNaN(n))
+      : typeof moduleIds === 'string'
+      ? (() => { try { return JSON.parse(moduleIds).map(Number).filter((n: number) => !isNaN(n)) } catch { return [] } })()
+      : []
+
+    let safeModuleIds = parsedIds
+    if (parsedIds.length > 0 && user.role !== 'superadmin') {
+      const owned = await CustomModule.query().whereIn('id', parsedIds).where('user_id', user.id).select('id')
+      safeModuleIds = owned.map((m) => m.id)
+    }
+
     const template = await FormTemplate.create({
       userId: user.id,
       title,
       description: description || null,
-      moduleIds: Array.isArray(moduleIds) ? JSON.stringify(moduleIds) : moduleIds || '[]',
+      moduleIds: JSON.stringify(safeModuleIds),
       isActive: true,
     })
 
@@ -122,7 +135,20 @@ export default class FormTemplatesController {
 
     if (title) template.title = title
     if (description !== undefined) template.description = description
-    if (moduleIds) template.moduleIds = Array.isArray(moduleIds) ? JSON.stringify(moduleIds) : moduleIds
+    if (moduleIds) {
+      const parsedIds: number[] = Array.isArray(moduleIds)
+        ? moduleIds.map(Number).filter((n) => !isNaN(n))
+        : typeof moduleIds === 'string'
+        ? (() => { try { return JSON.parse(moduleIds).map(Number).filter((n: number) => !isNaN(n)) } catch { return [] } })()
+        : []
+
+      let safeModuleIds = parsedIds
+      if (parsedIds.length > 0 && user.role !== 'superadmin') {
+        const owned = await CustomModule.query().whereIn('id', parsedIds).where('user_id', user.id).select('id')
+        safeModuleIds = owned.map((m) => m.id)
+      }
+      template.moduleIds = JSON.stringify(safeModuleIds)
+    }
     if (isActive !== undefined) template.isActive = isActive
 
     await template.save()

@@ -241,7 +241,6 @@ router
     // Public Mercado Pago Webhook (no auth token required, rate limited)
     const MercadoPagoWebhooksController = () => import('#controllers/mercadopago_webhooks_controller')
     router.post('webhooks/mercadopago', [MercadoPagoWebhooksController, 'handleWebhook']).use(webhookLimiter).as('webhooks.mercadopago.post')
-    router.get('webhooks/mercadopago', [MercadoPagoWebhooksController, 'handleWebhook']).use(webhookLimiter).as('webhooks.mercadopago.get')
 
   })
   .prefix('/api/v1')

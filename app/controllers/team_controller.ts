@@ -1,33 +1,41 @@
 import User from '#models/user'
 import Company from '#models/company'
+import Patient from '#models/patient'
+import Appointment from '#models/appointment'
+import FinancialRecord from '#models/financial_record'
 import type { HttpContext } from '@adonisjs/core/http'
 
 export default class TeamController {
-  private formatUser(user: User) {
-    return {
+  private formatUser(user: User, includeSensitive = false) {
+    const base: any = {
       id: user.id,
       fullName: user.fullName,
       email: user.email,
       crefito: user.crefito,
       role: user.role,
       companyId: user.companyId,
-      cpfCnpj: user.cpfCnpj,
       phone: user.phone,
       avatarUrl: user.avatarUrl,
       active: user.active !== false,
-      compensationType: user.compensationType || null,
-      baseSalary: user.baseSalary !== null && user.baseSalary !== undefined ? Number(user.baseSalary) : null,
-      sessionRate: user.sessionRate !== null && user.sessionRate !== undefined ? Number(user.sessionRate) : null,
-      commissionPercentage:
-        user.commissionPercentage !== null && user.commissionPercentage !== undefined
-          ? Number(user.commissionPercentage)
-          : null,
-      paymentDay: user.paymentDay || null,
-      pixKey: user.pixKey || null,
-      bankInfo: user.bankInfo || null,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     }
+
+    if (includeSensitive) {
+      base.cpfCnpj = user.cpfCnpj
+      base.compensationType = user.compensationType || null
+      base.baseSalary = user.baseSalary !== null && user.baseSalary !== undefined ? Number(user.baseSalary) : null
+      base.sessionRate = user.sessionRate !== null && user.sessionRate !== undefined ? Number(user.sessionRate) : null
+      base.commissionPercentage =
+        user.commissionPercentage !== null && user.commissionPercentage !== undefined
+          ? Number(user.commissionPercentage)
+          : null
+      base.paymentDay = user.paymentDay || null
+      base.pixKey = user.pixKey || null
+      base.bankInfo = user.bankInfo || null
+    }
+
+    return base
   }
 
   /**
@@ -44,14 +52,25 @@ export default class TeamController {
     }
 
     if (!companyId) {
+      if (currentUser.role === 'superadmin') {
+        return response.ok({
+          plan: 'gold',
+          maxPhysios: null,
+          maxSecretaries: null,
+          physiosUsed: 0,
+          secretariesUsed: 0,
+          canAddPhysio: true,
+          canAddSecretary: true,
+        })
+      }
       return response.ok({
-        plan: 'gold',
-        maxPhysios: null,
-        maxSecretaries: null,
-        physiosUsed: 0,
+        plan: 'bronze',
+        maxPhysios: 1,
+        maxSecretaries: 0,
+        physiosUsed: 1,
         secretariesUsed: 0,
-        canAddPhysio: true,
-        canAddSecretary: true,
+        canAddPhysio: false,
+        canAddSecretary: false,
       })
     }
 
@@ -98,6 +117,8 @@ export default class TeamController {
     const currentUser = auth.getUserOrFail()
     const query = User.query().preload('company').orderBy('fullName', 'asc')
 
+    const isAdmin = currentUser.role === 'superadmin' || currentUser.role === 'clinic_admin'
+
     if (currentUser.role === 'superadmin') {
       const companyId = request.input('companyId')
       if (companyId && companyId !== 'undefined') {
@@ -105,7 +126,7 @@ export default class TeamController {
       }
     } else {
       if (!currentUser.companyId) {
-        return response.ok([this.formatUser(currentUser)])
+        return response.ok([this.formatUser(currentUser, true)])
       }
       query.where('companyId', currentUser.companyId)
     }
@@ -116,7 +137,7 @@ export default class TeamController {
     }
 
     const users = await query
-    return response.ok(users.map((u) => this.formatUser(u)))
+    return response.ok(users.map((u) => this.formatUser(u, isAdmin || u.id === currentUser.id)))
   }
 
   /**
@@ -132,13 +153,14 @@ export default class TeamController {
 
     if (
       currentUser.role !== 'superadmin' &&
-      currentUser.companyId !== user.companyId &&
+      (!currentUser.companyId || currentUser.companyId !== user.companyId) &&
       currentUser.id !== user.id
     ) {
       return response.forbidden({ message: 'Acesso negado.' })
     }
 
-    return response.ok(this.formatUser(user))
+    const isAdmin = currentUser.role === 'superadmin' || currentUser.role === 'clinic_admin'
+    return response.ok(this.formatUser(user, isAdmin || user.id === currentUser.id))
   }
 
   /**
@@ -375,25 +397,31 @@ export default class TeamController {
       }
     }
 
+    const isAdmin = currentUser.role === 'superadmin' || currentUser.role === 'clinic_admin'
+    const wasActive = user.active !== false
+
     if (data.fullName) user.fullName = data.fullName.trim()
     if (data.password) user.password = data.password
     if (data.crefito !== undefined) user.crefito = data.crefito
     if (data.cpfCnpj !== undefined) user.cpfCnpj = data.cpfCnpj
     if (data.phone !== undefined) user.phone = data.phone
     if (data.avatarUrl !== undefined) user.avatarUrl = data.avatarUrl
-    if (data.active !== undefined) user.active = Boolean(data.active)
 
-    if (data.compensationType !== undefined) user.compensationType = data.compensationType || null
-    if (data.baseSalary !== undefined) user.baseSalary = data.baseSalary !== null ? String(data.baseSalary) : null
-    if (data.sessionRate !== undefined) user.sessionRate = data.sessionRate !== null ? String(data.sessionRate) : null
-    if (data.commissionPercentage !== undefined)
-      user.commissionPercentage = data.commissionPercentage !== null ? String(data.commissionPercentage) : null
-    if (data.paymentDay !== undefined) user.paymentDay = data.paymentDay ? Number(data.paymentDay) : null
-    if (data.pixKey !== undefined) user.pixKey = data.pixKey || null
-    if (data.bankInfo !== undefined) user.bankInfo = data.bankInfo || null
+    // Campos administrativos e de remuneração são exclusivos de administradores
+    if (isAdmin) {
+      if (data.active !== undefined) user.active = Boolean(data.active)
+      if (data.compensationType !== undefined) user.compensationType = data.compensationType || null
+      if (data.baseSalary !== undefined) user.baseSalary = data.baseSalary !== null ? String(data.baseSalary) : null
+      if (data.sessionRate !== undefined) user.sessionRate = data.sessionRate !== null ? String(data.sessionRate) : null
+      if (data.commissionPercentage !== undefined)
+        user.commissionPercentage = data.commissionPercentage !== null ? String(data.commissionPercentage) : null
+      if (data.paymentDay !== undefined) user.paymentDay = data.paymentDay ? Number(data.paymentDay) : null
+      if (data.pixKey !== undefined) user.pixKey = data.pixKey || null
+      if (data.bankInfo !== undefined) user.bankInfo = data.bankInfo || null
+    }
 
     // Only superadmin or clinic_admin can change roles
-    if (data.role && (currentUser.role === 'superadmin' || currentUser.role === 'clinic_admin')) {
+    if (data.role && isAdmin) {
       if (data.role === 'superadmin' && currentUser.role !== 'superadmin') {
         return response.forbidden({ message: 'Apenas Super Administradores podem conceder o perfil superadmin.' })
       }
@@ -407,9 +435,21 @@ export default class TeamController {
       user.role = data.role
     }
 
-
     await user.save()
-    return response.ok(this.formatUser(user))
+
+    // Se o usuário foi desativado, revoga todos os tokens de acesso ativos imediatamente
+    if (wasActive && user.active === false) {
+      try {
+        const tokens = await User.accessTokens.all(user)
+        for (const t of tokens) {
+          await User.accessTokens.delete(user, t.identifier)
+        }
+      } catch {
+        // ignore token cleanup errors
+      }
+    }
+
+    return response.ok(this.formatUser(user, true))
   }
 
   /**
@@ -436,6 +476,25 @@ export default class TeamController {
 
     if (user.id === currentUser.id) {
       return response.badRequest({ message: 'Você não pode excluir sua própria conta.' })
+    }
+
+    // Evita exclusão em cascata destrutiva de pacientes, agendamentos e registros financeiros
+    const [patientsCount, appointmentsCount, financialCount] = await Promise.all([
+      Patient.query().where('user_id', user.id).count('* as total'),
+      Appointment.query().where('user_id', user.id).count('* as total'),
+      FinancialRecord.query().where('user_id', user.id).count('* as total'),
+    ])
+
+    const linkedTotal =
+      Number(patientsCount[0]?.$extras?.total || 0) +
+      Number(appointmentsCount[0]?.$extras?.total || 0) +
+      Number(financialCount[0]?.$extras?.total || 0)
+
+    if (linkedTotal > 0) {
+      return response.conflict({
+        message:
+          'Este profissional possui pacientes, atendimentos ou registros financeiros vinculados. Para preservar o histórico clínico, desative o acesso em vez de excluir a conta.',
+      })
     }
 
     await user.delete()

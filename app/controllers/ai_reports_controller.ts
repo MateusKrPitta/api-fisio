@@ -4,6 +4,9 @@ import SavedClinicalReport from '#models/saved_clinical_report'
 
 export default class AiReportsController {
   private async getPatientScoped(patientId: number | string, user: any) {
+    if (user.role === 'secretary') {
+      return null
+    }
     const query = Patient.query().where('id', patientId)
     if (user.role === 'superadmin') {
       return await query.first()
@@ -553,9 +556,12 @@ ${compactSessionLines}`
    */
   async destroy({ auth, params, response }: HttpContext) {
     const user = auth.getUserOrFail()
+    if (user.role === 'secretary') {
+      return response.forbidden({ error: 'Secretárias não têm permissão para excluir laudos clínicos.' })
+    }
     const query = SavedClinicalReport.query().where('id', params.id)
     if (user.role !== 'superadmin') {
-      if (user.companyId) {
+      if (user.role === 'clinic_admin' && user.companyId) {
         const companyId = user.companyId
         query.where((q) => q.where('company_id', companyId).orWhere('user_id', user.id))
       } else {

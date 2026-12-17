@@ -11,8 +11,11 @@ export default class FinancialRecordPolicy extends BasePolicy {
   }
 
   view(user: User, financialRecord: FinancialRecord): AuthorizerResponse {
+    if (user.role !== 'clinic_admin') {
+      return false
+    }
     if (user.companyId) {
-      return financialRecord.companyId === user.companyId || financialRecord.userId === user.id
+      return financialRecord.companyId === user.companyId
     }
     return financialRecord.userId === user.id
   }

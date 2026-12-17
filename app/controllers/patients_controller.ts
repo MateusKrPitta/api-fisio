@@ -2,6 +2,7 @@ import type { HttpContext } from '@adonisjs/core/http'
 import Patient from '#models/patient'
 import Appointment from '#models/appointment'
 import FinancialRecord from '#models/financial_record'
+import User from '#models/user'
 import { createPatientValidator, updatePatientValidator } from '#validators/patient'
 import { DateTime } from 'luxon'
 import PatientPolicy from '#policies/patient_policy'
@@ -225,6 +226,14 @@ export default class PatientsController {
     const emergencyContact = request.input('emergencyContact') ?? request.input('emergency_contact') ?? payload.emergencyContact ?? payload.emergency_contact ?? null
 
     const assignedUserId = request.input('userId') ? Number(request.input('userId')) : user.id
+
+    // Validação multi-tenant do profissional responsável
+    if (user.role !== 'superadmin' && assignedUserId !== user.id) {
+      const targetUser = await User.find(assignedUserId)
+      if (!targetUser || !user.companyId || targetUser.companyId !== user.companyId) {
+        return response.forbidden({ error: 'Profissional inválido ou pertencente a outra clínica.' })
+      }
+    }
 
     const patient = await Patient.create({
       userId: assignedUserId,
@@ -478,6 +487,12 @@ export default class PatientsController {
 
     if (assignedUserId && (user.role === 'superadmin' || user.role === 'clinic_admin' || user.role === 'secretary')) {
       const newUserId = Number(assignedUserId)
+      if (user.role !== 'superadmin' && newUserId !== user.id) {
+        const targetUser = await User.find(newUserId)
+        if (!targetUser || !user.companyId || targetUser.companyId !== user.companyId) {
+          return response.forbidden({ error: 'Profissional inválido ou pertencente a outra clínica.' })
+        }
+      }
       if (patient.userId !== newUserId) {
         patient.userId = newUserId
         // Sincroniza profissional nos atendimentos futuros pendentes e seus registros financeiros

@@ -1,6 +1,7 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import Appointment from '#models/appointment'
 import Patient from '#models/patient'
+import User from '#models/user'
 import FinancialRecord from '#models/financial_record'
 import { DateTime } from 'luxon'
 import db from '@adonisjs/lucid/services/db'
@@ -239,6 +240,14 @@ export default class AppointmentsController {
     const initialStatus = request.input('status', 'pendente')
     const assignedUserId = request.input('userId') ? Number(request.input('userId')) : user.id
 
+    // Validação multi-tenant do profissional atribuído
+    if (user.role !== 'superadmin' && assignedUserId !== user.id) {
+      const targetUser = await User.find(assignedUserId)
+      if (!targetUser || !user.companyId || targetUser.companyId !== user.companyId) {
+        return response.forbidden({ error: 'Profissional inválido ou pertencente a outra clínica.' })
+      }
+    }
+
     // Validation
     if (!patientId || !dateStr || !startTime) {
       return response.badRequest({ error: 'Todos os campos obrigatórios devem ser preenchidos.' })
@@ -267,7 +276,7 @@ export default class AppointmentsController {
     const existingAppointments = await Appointment.query()
       .where('user_id', assignedUserId)
       .where('date', dateStr)
-      .whereNot('status', 'cancelado')
+      .whereNotIn('status', ['cancelado', 'desmarcado', 'ausente'])
       .preload('patient')
 
     const conflict = existingAppointments.find((app) =>
@@ -337,6 +346,14 @@ export default class AppointmentsController {
 
     const targetUserId = userId ? Number(userId) : appointment.userId
 
+    // Validação multi-tenant do profissional atribuído na atualização
+    if (user.role !== 'superadmin' && userId && targetUserId !== appointment.userId && targetUserId !== user.id) {
+      const targetUser = await User.find(targetUserId)
+      if (!targetUser || !user.companyId || targetUser.companyId !== user.companyId) {
+        return response.forbidden({ error: 'Profissional inválido ou pertencente a outra clínica.' })
+      }
+    }
+
     // Bloqueio: não alterar data ou horário de atendimento já finalizado
     if (appointment.status === 'finalizado') {
       const isDateChanged = date && date !== appointment.date.toISODate()
@@ -358,7 +375,7 @@ export default class AppointmentsController {
         .where('user_id', targetUserId)
         .where('date', targetDate)
         .whereNot('id', appointment.id)
-        .whereNot('status', 'cancelado')
+        .whereNotIn('status', ['cancelado', 'desmarcado', 'ausente'])
         .preload('patient')
 
       const conflict = conflicts.find((app) =>

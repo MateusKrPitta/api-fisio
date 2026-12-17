@@ -7,6 +7,9 @@ import AuditService from '#services/audit_service'
 
 export default class PatientFormRecordsController {
   private async getPatientScoped(patientId: number | string, user: any) {
+    if (user.role === 'secretary') {
+      return null
+    }
     const query = Patient.query().where('id', patientId)
     if (user.role === 'superadmin') {
       return await query.first()
@@ -330,16 +333,12 @@ export default class PatientFormRecordsController {
       return response.forbidden({ error: 'Acesso não autorizado a este registro.' })
     }
 
-    const { templateId, recordDate, answers, notes, images, signatureStatus, signatureImage, signedByName, signedByCpf } = request.only([
+    const { templateId, recordDate, answers, notes, images } = request.only([
       'templateId',
       'recordDate',
       'answers',
       'notes',
       'images',
-      'signatureStatus',
-      'signatureImage',
-      'signedByName',
-      'signedByCpf',
     ])
 
     if (recordDate) {
@@ -356,18 +355,6 @@ export default class PatientFormRecordsController {
     }
     if (images !== undefined) {
       record.images = images || []
-    }
-    if (signatureStatus !== undefined) {
-      record.signatureStatus = signatureStatus
-    }
-    if (signatureImage !== undefined) {
-      record.signatureImage = signatureImage
-    }
-    if (signedByName !== undefined) {
-      record.signedByName = signedByName
-    }
-    if (signedByCpf !== undefined) {
-      record.signedByCpf = signedByCpf
     }
 
     if (!record.signatureToken) {
@@ -522,14 +509,22 @@ export default class PatientFormRecordsController {
       return response.notFound({ error: 'Avaliação não encontrada ou link de assinatura inválido.' })
     }
 
+    if (record.signatureStatus === 'assinado' && record.signatureImage) {
+      return response.conflict({ error: 'Esta avaliação já foi assinada digitalmente e não pode ser alterada.' })
+    }
+
     const { signatureImage, signedByName, signedByCpf } = request.only([
       'signatureImage',
       'signedByName',
       'signedByCpf',
     ])
 
-    if (!signatureImage || typeof signatureImage !== 'string' || !signatureImage.startsWith('data:image')) {
-      return response.badRequest({ error: 'Imagem da assinatura é obrigatória e deve ser um formato de imagem válido.' })
+    if (
+      !signatureImage ||
+      typeof signatureImage !== 'string' ||
+      !/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(signatureImage)
+    ) {
+      return response.badRequest({ error: 'Imagem da assinatura é obrigatória e deve ser PNG, JPEG ou WEBP.' })
     }
 
     // Proteção contra payload excessivo e consumo de memória (Máximo 500KB)

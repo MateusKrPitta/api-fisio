@@ -274,8 +274,11 @@ export default class CompaniesController {
    */
   async update({ params, request, auth, response }: HttpContext) {
     const currentUser = auth.getUserOrFail()
-    if (currentUser.role !== 'superadmin' && currentUser.companyId !== Number(params.id)) {
-      return response.forbidden({ message: 'Acesso negado.' })
+    const isSuperadmin = currentUser.role === 'superadmin'
+    const isClinicAdmin = currentUser.role === 'clinic_admin' && currentUser.companyId === Number(params.id)
+
+    if (!isSuperadmin && !isClinicAdmin) {
+      return response.forbidden({ message: 'Apenas administradores da clínica podem alterar os dados da empresa.' })
     }
 
     const company = await Company.findOrFail(params.id)
@@ -337,16 +340,11 @@ export default class CompaniesController {
       }
     }
 
-    const standardFields = request.only([
-      'name',
-      'cnpj',
-      'crefito',
-      'email',
-      'phone',
-      'address',
-      'logoUrl',
-      'status',
-    ])
+    const standardFields = request.only(
+      isSuperadmin
+        ? ['name', 'cnpj', 'crefito', 'email', 'phone', 'address', 'logoUrl', 'status']
+        : ['name', 'cnpj', 'crefito', 'email', 'phone', 'address', 'logoUrl']
+    )
     company.merge(standardFields)
     await company.save()
 

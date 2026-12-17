@@ -191,8 +191,8 @@ export default class SatisfactionSurveysController {
       return response.notFound({ error: 'Pesquisa não encontrada.' })
     }
 
-    // Verify company scope
-    if (user.role !== 'superadmin' && user.companyId && survey.companyId !== user.companyId) {
+    // Verify company scope strictly (deny if user has no companyId or mismatched companyId)
+    if (user.role !== 'superadmin' && (!user.companyId || survey.companyId !== user.companyId)) {
       return response.forbidden({ error: 'Acesso negado.' })
     }
 

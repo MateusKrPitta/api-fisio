@@ -2,8 +2,41 @@ import type { HttpContext } from '@adonisjs/core/http'
 import SubscriptionInvoice from '#models/subscription_invoice'
 import { MercadoPagoService } from '#services/mercadopago_service'
 import { DateTime } from 'luxon'
+import crypto from 'node:crypto'
 
 export default class MercadoPagoWebhooksController {
+  private verifySignature(request: HttpContext['request'], dataId: string): boolean {
+    const secret = process.env.MP_WEBHOOK_SECRET
+    if (!secret) {
+      // Se o segredo não estiver configurado no ambiente, confia na consulta direta à API oficial do MP
+      return true
+    }
+
+    const xSignature = request.header('x-signature') || ''
+    const xRequestId = request.header('x-request-id') || ''
+    if (!xSignature || !xRequestId) return false
+
+    const parts = Object.fromEntries(
+      xSignature.split(',').map((part) => {
+        const [k, v] = part.split('=').map((s) => s.trim())
+        return [k, v]
+      })
+    )
+
+    const ts = parts.ts
+    const v1 = parts.v1
+    if (!ts || !v1) return false
+
+    const manifest = `id:${dataId};request-id:${xRequestId};ts:${ts};`
+    const expected = crypto.createHmac('sha256', secret).update(manifest).digest('hex')
+
+    const expectedBuf = Buffer.from(expected, 'utf8')
+    const providedBuf = Buffer.from(v1, 'utf8')
+    if (expectedBuf.length !== providedBuf.length) return false
+
+    return crypto.timingSafeEqual(expectedBuf, providedBuf)
+  }
+
   /**
    * Handle incoming notifications/webhooks from Mercado Pago
    */
@@ -13,12 +46,23 @@ export default class MercadoPagoWebhooksController {
 
     // Mercado Pago sends action / type / topic either in query or body
     const type = query.type || query.topic || body.type || body.action
-    const dataId = query['data.id'] || query.id || body.data?.id || body.id
+    const rawDataId = query['data.id'] || query.id || body.data?.id || body.id
+    const dataId = rawDataId ? String(rawDataId).trim() : ''
+
+    // Validate strictly numeric payment ID to prevent path traversal
+    if (!/^\d+$/.test(dataId)) {
+      return response.status(200).send('OK')
+    }
+
+    // Validate HMAC signature when MP_WEBHOOK_SECRET is configured
+    if (!this.verifySignature(request, dataId)) {
+      return response.unauthorized({ error: 'Assinatura do webhook inválida.' })
+    }
 
     // Only process payment events
     if ((type === 'payment' || body.action?.startsWith('payment.')) && dataId) {
       try {
-        const paymentData: any = await MercadoPagoService.checkPaymentStatus(String(dataId))
+        const paymentData: any = await MercadoPagoService.checkPaymentStatus(dataId)
 
         if (paymentData && paymentData.status === 'approved') {
           const externalRef = paymentData.external_reference // e.g. "invoice_42"
@@ -26,21 +70,27 @@ export default class MercadoPagoWebhooksController {
 
           if (externalRef && externalRef.startsWith('invoice_')) {
             const invoiceId = Number(externalRef.replace('invoice_', ''))
-            invoice = await SubscriptionInvoice.query().where('id', invoiceId).preload('company').first()
+            if (!isNaN(invoiceId) && invoiceId > 0) {
+              invoice = await SubscriptionInvoice.query().where('id', invoiceId).preload('company').first()
+            }
           }
 
           if (!invoice) {
             invoice = await SubscriptionInvoice.query()
-              .where('mpPaymentId', String(dataId))
+              .where('mpPaymentId', dataId)
               .preload('company')
               .first()
           }
 
-          if (invoice && invoice.status !== 'paid') {
+          const paidAmount = Number(paymentData.transaction_amount || 0)
+          const expectedAmount = Number(invoice?.amount || 0)
+          const currencyValid = !paymentData.currency_id || paymentData.currency_id === 'BRL'
+
+          if (invoice && invoice.status !== 'paid' && currencyValid && paidAmount >= expectedAmount - 0.01) {
             invoice.status = 'paid'
             invoice.paidAt = DateTime.now()
             invoice.paymentMethod = (paymentData.payment_type_id as any) || 'pix'
-            invoice.mpPaymentId = String(dataId)
+            invoice.mpPaymentId = dataId
             await invoice.save()
 
             // Update & Reactivate Company

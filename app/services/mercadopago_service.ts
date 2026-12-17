@@ -220,10 +220,15 @@ export class MercadoPagoService {
    * Query status of a payment directly in Mercado Pago
    */
   public static async checkPaymentStatus(mpPaymentId: string) {
+    const cleanId = String(mpPaymentId || '').trim()
+    if (!/^\d+$/.test(cleanId)) {
+      return null
+    }
+
     const accessToken = await this.getAccessToken()
     if (!accessToken) return null
 
-    const mpResponse = await fetch(`https://api.mercadopago.com/v1/payments/${mpPaymentId}`, {
+    const mpResponse = await fetch(`https://api.mercadopago.com/v1/payments/${cleanId}`, {
       headers: {
         'Authorization': `Bearer ${accessToken}`,
       },
