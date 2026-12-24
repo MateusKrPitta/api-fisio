@@ -3,8 +3,9 @@ import hash from '@adonisjs/core/services/hash'
 import { compose } from '@adonisjs/core/helpers'
 import { withAuthFinder } from '@adonisjs/auth/mixins/lucid'
 import { type AccessToken, DbAccessTokensProvider } from '@adonisjs/auth/access_tokens'
-import { hasMany, belongsTo } from '@adonisjs/lucid/orm'
+import { column, hasMany, belongsTo } from '@adonisjs/lucid/orm'
 import type { HasMany, BelongsTo } from '@adonisjs/lucid/types/relations'
+import type { DateTime } from 'luxon'
 import Patient from '#models/patient'
 import Appointment from '#models/appointment'
 import Company from '#models/company'
@@ -14,6 +15,12 @@ export default class User extends compose(UserSchema, withAuthFinder(hash)) {
     expiresIn: '10 hours',
   })
   declare currentAccessToken?: AccessToken
+
+  @column()
+  declare onboardingDismissed: boolean
+
+  @column.dateTime()
+  declare onboardingCompletedAt: DateTime | null
 
   @belongsTo(() => Company)
   declare company: BelongsTo<typeof Company>

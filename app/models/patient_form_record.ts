@@ -83,65 +83,84 @@ export default class PatientFormRecord extends BaseModel {
 
   @beforeSave()
   static async logAuditSave(record: PatientFormRecord) {
-    const HttpContext = await import('@adonisjs/core/http').then((m) => m.HttpContext)
-    const ctx = HttpContext.get()
-    if (!ctx || !ctx.auth) return
+    try {
+      const HttpContext = await import('@adonisjs/core/http').then((m) => m.HttpContext)
+      const ctx = HttpContext.get()
+      if (!ctx || !ctx.auth) return
 
-    const user = ctx.auth.user
-    if (!user) return
+      const user = ctx.auth.user
+      if (!user) return
 
-    const AuditLog = await import('#models/audit_log').then((m) => m.default)
-    const action = record.id ? 'UPDATE' : 'CREATE'
+      const AuditLog = await import('#models/audit_log').then((m) => m.default)
+      const action = record.id ? 'UPDATE' : 'CREATE'
 
-    await AuditLog.create({
-      userId: user.id,
-      companyId: user.companyId || null,
-      action,
-      tableName: 'patient_form_records',
-      recordId: record.id || 0,
-      oldData: record.$original,
-      newData: record.serialize(),
-    })
+      await AuditLog.create(
+        {
+          userId: user.id,
+          companyId: user.companyId || null,
+          action,
+          tableName: 'patient_form_records',
+          recordId: record.id || 0,
+          oldData: record.$original,
+          newData: record.serialize(),
+        },
+        record.$trx ? { client: record.$trx } : undefined
+      )
+    } catch (e) {
+      console.error('PatientFormRecord logAuditSave failure:', e)
+    }
   }
 
   @afterCreate()
   static async logAuditCreate(record: PatientFormRecord) {
-    const HttpContext = await import('@adonisjs/core/http').then((m) => m.HttpContext)
-    const ctx = HttpContext.get()
-    if (!ctx || !ctx.auth || !ctx.auth.user) return
+    try {
+      const HttpContext = await import('@adonisjs/core/http').then((m) => m.HttpContext)
+      const ctx = HttpContext.get()
+      if (!ctx || !ctx.auth || !ctx.auth.user) return
 
-    const AuditLog = await import('#models/audit_log').then((m) => m.default)
-    
-    const log = await AuditLog.query()
-      .where('tableName', 'patient_form_records')
-      .where('action', 'CREATE')
-      .where('userId', ctx.auth.user.id)
-      .where('recordId', 0)
-      .orderBy('createdAt', 'desc')
-      .first()
+      const AuditLog = await import('#models/audit_log').then((m) => m.default)
 
-    if (log) {
-      log.recordId = record.id
-      await log.save()
+      const log = await AuditLog.query(record.$trx ? { client: record.$trx } : undefined)
+        .where('tableName', 'patient_form_records')
+        .where('action', 'CREATE')
+        .where('userId', ctx.auth.user.id)
+        .where('recordId', 0)
+        .orderBy('createdAt', 'desc')
+        .first()
+
+      if (log) {
+        if (record.$trx) log.useTransaction(record.$trx)
+        log.recordId = record.id
+        await log.save()
+      }
+    } catch (e) {
+      console.error('PatientFormRecord logAuditCreate failure:', e)
     }
   }
 
   @beforeDelete()
   static async logAuditDelete(record: PatientFormRecord) {
-    const HttpContext = await import('@adonisjs/core/http').then((m) => m.HttpContext)
-    const ctx = HttpContext.get()
-    if (!ctx || !ctx.auth || !ctx.auth.user) return
-    const user = ctx.auth.user
+    try {
+      const HttpContext = await import('@adonisjs/core/http').then((m) => m.HttpContext)
+      const ctx = HttpContext.get()
+      if (!ctx || !ctx.auth || !ctx.auth.user) return
+      const user = ctx.auth.user
 
-    const AuditLog = await import('#models/audit_log').then((m) => m.default)
-    await AuditLog.create({
-      userId: user.id,
-      companyId: user.companyId || null,
-      action: 'DELETE',
-      tableName: 'patient_form_records',
-      recordId: record.id,
-      oldData: record.serialize(),
-      newData: null,
-    })
+      const AuditLog = await import('#models/audit_log').then((m) => m.default)
+      await AuditLog.create(
+        {
+          userId: user.id,
+          companyId: user.companyId || null,
+          action: 'DELETE',
+          tableName: 'patient_form_records',
+          recordId: record.id,
+          oldData: record.serialize(),
+          newData: null,
+        },
+        record.$trx ? { client: record.$trx } : undefined
+      )
+    } catch (e) {
+      console.error('PatientFormRecord logAuditDelete failure:', e)
+    }
   }
 }

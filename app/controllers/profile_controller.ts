@@ -20,6 +20,8 @@ export default class ProfileController {
       phone: user.phone,
       avatarUrl: user.avatarUrl,
       active: user.active,
+      onboardingDismissed: Boolean(user.onboardingDismissed),
+      onboardingCompletedAt: user.onboardingCompletedAt,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
       initials: user.initials,
@@ -39,6 +41,21 @@ export default class ProfileController {
             maxSecretaries: company.maxSecretaries,
           }
         : null,
+    })
+  }
+
+  async updateOnboarding({ auth, request, response }: HttpContext) {
+    const user = auth.getUserOrFail()
+    const dismissedInput = request.input('dismissed')
+    const dismissed = dismissedInput === undefined ? true : Boolean(dismissedInput)
+
+    user.onboardingDismissed = dismissed
+    await user.save()
+
+    return response.json({
+      success: true,
+      onboardingDismissed: Boolean(user.onboardingDismissed),
+      onboardingCompletedAt: user.onboardingCompletedAt,
     })
   }
 }

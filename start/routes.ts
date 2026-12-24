@@ -111,6 +111,7 @@ router
     router
       .group(() => {
         router.get('profile', [controllers.Profile, 'show'])
+        router.post('onboarding', [controllers.Profile, 'updateOnboarding'])
         router.post('logout', [controllers.AccessTokens, 'destroy'])
       })
       .prefix('account')

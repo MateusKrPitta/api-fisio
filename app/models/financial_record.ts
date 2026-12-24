@@ -83,15 +83,18 @@ export default class FinancialRecord extends BaseModel {
       const AuditLog = await import('#models/audit_log').then((m) => m.default)
       const action = record.id ? 'UPDATE' : 'CREATE'
 
-      await AuditLog.create({
-        userId: user.id,
-        companyId: user.companyId || null,
-        action,
-        tableName: 'financial_records',
-        recordId: record.id || 0,
-        oldData: record.$original || null,
-        newData: record.serialize ? record.serialize() : null,
-      })
+      await AuditLog.create(
+        {
+          userId: user.id,
+          companyId: user.companyId || null,
+          action,
+          tableName: 'financial_records',
+          recordId: record.id || 0,
+          oldData: record.$original || null,
+          newData: record.serialize ? record.serialize() : null,
+        },
+        record.$trx ? { client: record.$trx } : undefined
+      )
     } catch (e) {
       // Ignore audit log error so transaction succeeds
     }
@@ -105,8 +108,8 @@ export default class FinancialRecord extends BaseModel {
       if (!ctx || !ctx.auth || !ctx.auth.user) return
 
       const AuditLog = await import('#models/audit_log').then((m) => m.default)
-      
-      const log = await AuditLog.query()
+
+      const log = await AuditLog.query(record.$trx ? { client: record.$trx } : undefined)
         .where('tableName', 'financial_records')
         .where('action', 'CREATE')
         .where('userId', ctx.auth.user.id)
@@ -115,6 +118,7 @@ export default class FinancialRecord extends BaseModel {
         .first()
 
       if (log) {
+        if (record.$trx) log.useTransaction(record.$trx)
         log.recordId = record.id
         await log.save()
       }
@@ -132,15 +136,18 @@ export default class FinancialRecord extends BaseModel {
       const user = ctx.auth.user
 
       const AuditLog = await import('#models/audit_log').then((m) => m.default)
-      await AuditLog.create({
-        userId: user.id,
-        companyId: user.companyId || null,
-        action: 'DELETE',
-        tableName: 'financial_records',
-        recordId: record.id,
-        oldData: record.serialize ? record.serialize() : null,
-        newData: null,
-      })
+      await AuditLog.create(
+        {
+          userId: user.id,
+          companyId: user.companyId || null,
+          action: 'DELETE',
+          tableName: 'financial_records',
+          recordId: record.id,
+          oldData: record.serialize ? record.serialize() : null,
+          newData: null,
+        },
+        record.$trx ? { client: record.$trx } : undefined
+      )
     } catch (e) {
       // Ignore audit log error
     }
