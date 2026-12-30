@@ -17,7 +17,7 @@ export default class PushSubscription extends BaseModel {
   @column()
   declare endpoint: string
 
-  @column({ serializeAs: null })
+  @column({ columnName: 'p256dh', serializeAs: null })
   declare p256dh: string
 
   @column({ serializeAs: null })
