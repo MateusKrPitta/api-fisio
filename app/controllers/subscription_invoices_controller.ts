@@ -1,4 +1,5 @@
 import type { HttpContext } from '@adonisjs/core/http'
+import env from '#start/env'
 import logger from '@adonisjs/core/services/logger'
 import SubscriptionInvoice from '#models/subscription_invoice'
 import Company from '#models/company'
@@ -247,7 +248,14 @@ export default class SubscriptionInvoicesController {
       if (typeof rawBackUrl === 'string' && rawBackUrl.trim()) {
         try {
           const parsedUrl = new URL(rawBackUrl.trim())
-          if (parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'http:') {
+          const allowedOrigins = (env.get('CORS_ORIGIN') || '')
+            .split(',')
+            .map((o) => o.trim().replace(/\/+$/, ''))
+            .filter(Boolean)
+          const isValidProto = parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'http:'
+          const isAllowedOrigin =
+            allowedOrigins.length === 0 || allowedOrigins.includes(parsedUrl.origin)
+          if (isValidProto && isAllowedOrigin) {
             backUrl = parsedUrl.toString()
           }
         } catch {

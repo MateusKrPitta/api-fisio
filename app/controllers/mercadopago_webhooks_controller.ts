@@ -1,4 +1,5 @@
 import type { HttpContext } from '@adonisjs/core/http'
+import env from '#start/env'
 import logger from '@adonisjs/core/services/logger'
 import SubscriptionInvoice from '#models/subscription_invoice'
 import { MercadoPagoService } from '#services/mercadopago_service'
@@ -8,7 +9,7 @@ import crypto from 'node:crypto'
 
 export default class MercadoPagoWebhooksController {
   private verifySignature(request: HttpContext['request'], dataId: string): boolean {
-    const secret = process.env.MP_WEBHOOK_SECRET
+    const secret = env.get('MP_WEBHOOK_SECRET') || process.env.MP_WEBHOOK_SECRET
     if (!secret) {
       // Se o segredo não estiver configurado no ambiente, confia na consulta direta à API oficial do MP
       return true
@@ -28,6 +29,15 @@ export default class MercadoPagoWebhooksController {
     const ts = parts.ts
     const v1 = parts.v1
     if (!ts || !v1) return false
+
+    // Anti-replay window: reject timestamps older/newer than 5 minutes (supports seconds or ms)
+    const numericTs = Number(ts)
+    if (!Number.isFinite(numericTs)) return false
+    const tsMs = numericTs > 1e12 ? numericTs : numericTs * 1000
+    if (Math.abs(Date.now() - tsMs) > 5 * 60 * 1000) {
+      logger.warn({ dataId, ts }, 'Mercado Pago webhook rejected: timestamp outside 5m replay window')
+      return false
+    }
 
     const manifest = `id:${dataId};request-id:${xRequestId};ts:${ts};`
     const expected = crypto.createHmac('sha256', secret).update(manifest).digest('hex')

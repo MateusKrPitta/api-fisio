@@ -1,4 +1,5 @@
 import type { HttpContext } from '@adonisjs/core/http'
+import env from '#start/env'
 import logger from '@adonisjs/core/services/logger'
 import PatientFormRecord from '#models/patient_form_record'
 import Patient from '#models/patient'
@@ -10,6 +11,17 @@ import NotificationService from '#services/notification_service'
 import TenantGuardService from '#services/tenant_guard_service'
 
 export default class PatientFormRecordsController {
+  private getSignatureExpiry() {
+    const ttlDays = Math.max(1, Number(env.get('PUBLIC_SIGNATURE_TTL_DAYS') || 7))
+    return DateTime.now().plus({ days: ttlDays })
+  }
+
+  private isSignatureLinkExpired(record: PatientFormRecord): boolean {
+    if (record.signatureStatus === 'assinado') return false
+    if (!record.signatureTokenExpiresAt) return false
+    return DateTime.now() > record.signatureTokenExpiresAt
+  }
+
   private async getPatientScoped(patientId: number | string, user: any) {
     if (user.role === 'secretary') {
       return null
@@ -204,9 +216,10 @@ export default class PatientFormRecordsController {
       return response.forbidden({ error: 'Acesso não autorizado a este registro.' })
     }
 
-    if (!record.signatureToken) {
-      record.signatureToken = crypto.randomUUID()
+    if (!record.signatureToken || this.isSignatureLinkExpired(record)) {
+      record.signatureToken = record.signatureToken || crypto.randomUUID()
       record.signatureStatus = record.signatureStatus || 'pendente'
+      record.signatureTokenExpiresAt = this.getSignatureExpiry()
       await record.save()
     }
 
@@ -285,6 +298,7 @@ export default class PatientFormRecordsController {
       images: images || [],
       signatureStatus: 'pendente',
       signatureToken,
+      signatureTokenExpiresAt: this.getSignatureExpiry(),
       signatureImage: null,
       signedAt: null,
       signedByName: null,
@@ -400,6 +414,7 @@ export default class PatientFormRecordsController {
 
     if (!record.signatureToken) {
       record.signatureToken = crypto.randomUUID()
+      record.signatureTokenExpiresAt = this.getSignatureExpiry()
     }
 
     await record.save()
@@ -457,8 +472,18 @@ export default class PatientFormRecordsController {
       return response.notFound({ error: 'Avaliação não encontrada ou link de assinatura inválido.' })
     }
 
+    if (this.isSignatureLinkExpired(record)) {
+      return response.status(410).json({
+        error: 'Este link de assinatura expirou. Solicite um novo link à clínica ou ao fisioterapeuta.',
+        message: 'Este link de assinatura expirou. Solicite um novo link à clínica ou ao fisioterapeuta.',
+        expired: true,
+      })
+    }
+
+    const isAlreadySigned = record.signatureStatus === 'assinado'
+
     let recModules: any[] = []
-    if (record.template?.moduleIds) {
+    if (!isAlreadySigned && record.template?.moduleIds) {
       try {
         const moduleIds: number[] = typeof record.template.moduleIds === 'string'
           ? JSON.parse(record.template.moduleIds)
@@ -476,10 +501,12 @@ export default class PatientFormRecordsController {
     }
 
     let parsedAnswers: Record<string, any> = {}
-    try {
-      parsedAnswers = typeof record.answers === 'string' ? JSON.parse(record.answers) : record.answers
-    } catch (e) {
-      parsedAnswers = {}
+    if (!isAlreadySigned) {
+      try {
+        parsedAnswers = typeof record.answers === 'string' ? JSON.parse(record.answers) : record.answers
+      } catch (e) {
+        parsedAnswers = {}
+      }
     }
 
     const companyId = (record as any).companyId || record.patient?.companyId || record.user?.companyId || null
@@ -499,28 +526,30 @@ export default class PatientFormRecordsController {
       } catch (e) {}
     }
 
+    // LGPD: após assinada, minimiza dados clínicos sensíveis (respostas, fotos e assinatura) na rota pública
     return response.ok({
       id: record.id,
       recordDate: record.recordDate,
       signatureStatus: record.signatureStatus || 'pendente',
       signatureToken: record.signatureToken,
-      signatureImage: record.signatureImage,
+      signatureTokenExpiresAt: record.signatureTokenExpiresAt,
+      signatureImage: isAlreadySigned ? null : record.signatureImage,
       signedAt: record.signedAt,
       signedByName: record.signedByName,
       signedByCpf: record.signedByCpf ? '***.***.***-**' : null,
-      notes: record.notes,
-      images: record.images || [],
+      notes: isAlreadySigned ? null : record.notes,
+      images: isAlreadySigned ? [] : (record.images || []),
       patient: record.patient ? {
         id: record.patient.id,
         name: record.patient.name,
         fullName: record.patient.name,
-        birthdate: record.patient.birthdate,
-        gender: record.patient.gender,
+        birthdate: isAlreadySigned ? null : record.patient.birthdate,
+        gender: isAlreadySigned ? null : record.patient.gender,
       } : null,
       evaluator: record.user ? {
         id: record.user.id,
         fullName: record.user.fullName,
-        email: record.user.email,
+        email: isAlreadySigned ? null : record.user.email,
         crefito: record.user.crefito,
         avatarUrl: (record.user as any).avatarUrl || null,
       } : null,
@@ -557,6 +586,14 @@ export default class PatientFormRecordsController {
       return response.conflict({ error: 'Esta avaliação já foi assinada digitalmente e não pode ser alterada.' })
     }
 
+    if (this.isSignatureLinkExpired(record)) {
+      return response.status(410).json({
+        error: 'Este link de assinatura expirou. Solicite um novo link à clínica ou ao fisioterapeuta.',
+        message: 'Este link de assinatura expirou. Solicite um novo link à clínica ou ao fisioterapeuta.',
+        expired: true,
+      })
+    }
+
     const { signatureImage, signedByName, signedByCpf } = request.only([
       'signatureImage',
       'signedByName',
@@ -576,12 +613,20 @@ export default class PatientFormRecordsController {
       return response.badRequest({ error: 'A imagem da assinatura excede o tamanho máximo permitido (500KB).' })
     }
 
-    record.signatureImage = signatureImage
+    const safeSignedName =
+      typeof signedByName === 'string' && signedByName.trim()
+        ? signedByName.trim().slice(0, 160)
+        : record.patient?.name || 'Paciente'
+    const safeSignedCpf =
+      typeof signedByCpf === 'string' && signedByCpf.trim()
+        ? signedByCpf.trim().slice(0, 20)
+        : record.patient?.cpf || null
 
+    record.signatureImage = signatureImage
     record.signatureStatus = 'assinado'
     record.signedAt = DateTime.now()
-    record.signedByName = signedByName?.trim() || record.patient?.name || 'Paciente'
-    record.signedByCpf = signedByCpf?.trim() || record.patient?.cpf || null
+    record.signedByName = safeSignedName
+    record.signedByCpf = safeSignedCpf
 
     await record.save()
 

@@ -3,6 +3,7 @@ import testUtils from '@adonisjs/core/services/test_utils'
 import Company from '#models/company'
 import User from '#models/user'
 import Patient from '#models/patient'
+import PatientFormRecord from '#models/patient_form_record'
 import Notification from '#models/notification'
 import { DateTime } from 'luxon'
 
@@ -69,7 +70,8 @@ test.group('Public Signature Integrity & Payroll Leak Prevention', (group) => {
         signedByName: 'Paciente Assinatura',
       })
     signRes.assertStatus(200)
-    assert.equal(signRes.body().signatureStatus, 'assinado')
+    const signBody = signRes.body() as any
+    assert.equal(signBody.signatureStatus, 'assinado')
 
     // Automatic clinical notification created for evaluator
     const notif = await Notification.query()
@@ -93,5 +95,69 @@ test.group('Public Signature Integrity & Payroll Leak Prevention', (group) => {
       .json({ answers: { dor: 10 }, notes: 'Alterado após assinatura' })
       .loginAs(admin)
     tamperRes.assertStatus(409)
+
+    // 5. Post-signature public GET minimizes PHI (LGPD) while keeping signed confirmation
+    const postSignPublic = await client.get(`/api/v1/public/evaluations/${created.signatureToken}`)
+    postSignPublic.assertStatus(200)
+    const postSignBody = postSignPublic.body() as any
+    assert.equal(postSignBody.signatureStatus, 'assinado')
+    assert.deepEqual(postSignBody.answers, {})
+    assert.isNull(postSignBody.notes)
+    assert.deepEqual(postSignBody.images, [])
+    assert.isNull(postSignBody.signatureImage)
+  })
+
+  test('rejects expired public signature links with 410 Gone on both GET and POST sign', async ({
+    client,
+    assert,
+  }) => {
+    const company = await Company.create({
+      name: 'Clínica TTL Test',
+      status: 'active',
+      plan: 'silver',
+      subscriptionStatus: 'active',
+    })
+
+    const admin = await User.create({
+      fullName: 'Dra. TTL',
+      email: `ttl-admin-${Date.now()}@test.local`,
+      password: 'Password123!',
+      role: 'clinic_admin',
+      crefito: 'CREFITO-TTL',
+      companyId: company.id,
+      active: true,
+    })
+
+    const patient = await Patient.create({
+      userId: admin.id,
+      companyId: company.id,
+      name: 'Paciente Expirado',
+      cpf: '888.999.000-11',
+      phone: '(11) 93333-8888',
+      birthdate: DateTime.fromISO('1986-07-07'),
+      gender: 'Masculino',
+      sessionRate: 150,
+    })
+
+    const expiredToken = `expired-token-${Date.now()}`
+    await PatientFormRecord.create({
+      patientId: patient.id,
+      userId: admin.id,
+      recordDate: DateTime.now(),
+      answers: JSON.stringify({ dor: 5 }),
+      signatureStatus: 'pendente',
+      signatureToken: expiredToken,
+      signatureTokenExpiresAt: DateTime.now().minus({ days: 2 }),
+    })
+
+    const getExpired = await client.get(`/api/v1/public/evaluations/${expiredToken}`)
+    getExpired.assertStatus(410)
+    assert.isTrue((getExpired.body() as any).expired)
+
+    const signExpired = await client
+      .post(`/api/v1/public/evaluations/${expiredToken}/sign`)
+      .json({ signatureImage: VALID_PNG_DATA_URL, signedByName: 'Paciente Expirado' })
+    signExpired.assertStatus(410)
+    assert.isTrue((signExpired.body() as any).expired)
   })
 })

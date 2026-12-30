@@ -294,7 +294,7 @@ export class NotificationSchema extends BaseModel {
 }
 
 export class PatientFormRecordSchema extends BaseModel {
-  static $columns = ['answers', 'createdAt', 'id', 'images', 'notes', 'patientId', 'recordDate', 'signatureImage', 'signatureStatus', 'signatureToken', 'signedAt', 'signedByCpf', 'signedByName', 'templateId', 'updatedAt', 'userId'] as const
+  static $columns = ['answers', 'createdAt', 'id', 'images', 'notes', 'patientId', 'recordDate', 'signatureImage', 'signatureStatus', 'signatureToken', 'signatureTokenExpiresAt', 'signedAt', 'signedByCpf', 'signedByName', 'templateId', 'updatedAt', 'userId'] as const
   $columns = PatientFormRecordSchema.$columns
   @column()
   declare answers: string
@@ -316,6 +316,8 @@ export class PatientFormRecordSchema extends BaseModel {
   declare signatureStatus: string
   @column()
   declare signatureToken: string | null
+  @column.dateTime()
+  declare signatureTokenExpiresAt: DateTime | null
   @column.dateTime()
   declare signedAt: DateTime | null
   @column()

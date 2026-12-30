@@ -49,6 +49,9 @@ export default class PatientFormRecord extends BaseModel {
   @column()
   declare signatureToken: string | null
 
+  @column.dateTime()
+  declare signatureTokenExpiresAt: DateTime | null
+
   @column()
   declare signatureImage: string | null // Base64 data URL
 

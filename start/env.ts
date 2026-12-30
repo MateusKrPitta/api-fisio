@@ -53,9 +53,16 @@ export default await Env.create(new URL('../', import.meta.url), {
   */
   LIMITER_STORE: Env.schema.enum.optional(['database', 'memory'] as const),
 
+  // CORS
+  CORS_ORIGIN: Env.schema.string.optional(),
+
   // Mercado Pago
   MP_ACCESS_TOKEN: Env.schema.string.optional(),
   MP_PUBLIC_KEY: Env.schema.string.optional(),
+  MP_WEBHOOK_SECRET: Env.schema.string.optional(),
+
+  // Public Signature Links (LGPD TTL in days, default 7)
+  PUBLIC_SIGNATURE_TTL_DAYS: Env.schema.number.optional(),
 
   // Web Push (VAPID)
   VAPID_PUBLIC_KEY: Env.schema.string.optional(),
