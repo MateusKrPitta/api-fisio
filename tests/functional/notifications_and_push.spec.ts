@@ -7,6 +7,7 @@ import Appointment from '#models/appointment'
 import Notification from '#models/notification'
 import PushSubscription from '#models/push_subscription'
 import NotificationService from '#services/notification_service'
+import PushSchedulerService from '#services/push_scheduler_service'
 import { DateTime } from 'luxon'
 
 test.group('Notifications, Release Eligibility & Web Push Security', (group) => {
@@ -266,5 +267,88 @@ test.group('Notifications, Release Eligibility & Web Push Security', (group) => 
       String(n.title || '').includes('agendado para hoje')
     )
     assert.isUndefined(leaked)
+  })
+
+  test('PushSchedulerService dispatches deduplicated 30-min upcoming appointment reminder only for subscribed users', async ({
+    assert,
+  }) => {
+    const company = await Company.create({
+      name: 'Clínica Push Scheduler',
+      status: 'active',
+      plan: 'silver',
+      subscriptionStatus: 'active',
+    })
+
+    const physio = await User.create({
+      fullName: 'Fisio Scheduler',
+      email: `sched-physio-${Date.now()}@test.local`,
+      password: 'Password123!',
+      role: 'physiotherapist',
+      crefito: 'CREFITO-SCH1',
+      companyId: company.id,
+      active: true,
+    })
+
+    await PushSubscription.create({
+      userId: physio.id,
+      companyId: company.id,
+      endpoint: `https://fcm.googleapis.com/fcm/send/sched-${Date.now()}`,
+      p256dh: 'BOr7schedKeyBase64',
+      auth: 'schedAuth123',
+    })
+
+    const patient = await Patient.create({
+      name: 'Ana Próxima Sessão',
+      cpf: '444.555.666-77',
+      phone: '(67) 99999-4444',
+      birthdate: DateTime.fromISO('1992-05-10'),
+      gender: 'Feminino',
+      userId: physio.id,
+      companyId: company.id,
+    })
+
+    // Fixed reference time: 13:40 BRT -> 14:00 is 20 min ahead (triggers), 17:00 is 200 min ahead (does not)
+    const refNow = DateTime.fromISO('2026-12-30T13:40:00', { zone: 'America/Sao_Paulo' })
+
+    await Appointment.create({
+      patientId: patient.id,
+      userId: physio.id,
+      companyId: company.id,
+      date: refNow,
+      startTime: '14:00',
+      endTime: '15:00',
+      specialty: 'Fisioterapia',
+      status: 'pendente',
+    })
+
+    await Appointment.create({
+      patientId: patient.id,
+      userId: physio.id,
+      companyId: company.id,
+      date: refNow,
+      startTime: '17:00',
+      endTime: '18:00',
+      specialty: 'Fisioterapia',
+      status: 'pendente',
+    })
+
+    const run1 = await PushSchedulerService.runCycle({ referenceNow: refNow, skipConfigCheck: true })
+    assert.isAtLeast(run1.checkedUsers, 1)
+    assert.equal(run1.upcomingRemindersSent, 1)
+
+    const created = await Notification.query()
+      .where('user_id', physio.id)
+      .where('category', 'schedule')
+    const upcomingNotifs = created.filter((n) => n.title.includes('Atendimento às 14:00'))
+    assert.equal(upcomingNotifs.length, 1)
+    assert.include(upcomingNotifs[0].message, 'Ana Próxima Sessão')
+    assert.equal(created.filter((n) => n.title.includes('17:00')).length, 0)
+
+    // Re-running cycle must NOT duplicate in DB (dedupe_key)
+    await PushSchedulerService.runCycle({ referenceNow: refNow, skipConfigCheck: true })
+    const afterSecondRun = await Notification.query()
+      .where('user_id', physio.id)
+      .where('title', 'Atendimento às 14:00')
+    assert.equal(afterSecondRun.length, 1)
   })
 })

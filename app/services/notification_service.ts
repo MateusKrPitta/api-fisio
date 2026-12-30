@@ -499,9 +499,13 @@ export default class NotificationService {
   /**
    * Ensure daily operational alerts exist once per day per user, respecting strict RBAC & tenant scope.
    * Cached in-memory by `${user.id}:${todayStr}` so subsequent polls cost ZERO extra DB queries.
+   * When triggered by the background scheduler (`sendPush: true`), also wakes the user's mobile lock screen.
    */
-  static async ensureDailyAlerts(user: User): Promise<{ todayBirthdayCount: number }> {
-    const now = DateTime.local()
+  static async ensureDailyAlerts(
+    user: User,
+    options: { sendPush?: boolean } = {}
+  ): Promise<{ todayBirthdayCount: number }> {
+    const now = DateTime.now().setZone('America/Sao_Paulo')
     const todayStr = now.toISODate()!
     const cacheKey = `${user.id}:${todayStr}`
 
@@ -773,8 +777,8 @@ export default class NotificationService {
       }
 
       if (alerts.length > 0) {
-        // Daily operational summaries stay in-app only (sendPush: false) to avoid morning push spam
-        await this.createMany(alerts.map((a) => ({ ...a, sendPush: false })))
+        const shouldSendPush = Boolean(options.sendPush)
+        await this.createMany(alerts.map((a) => ({ ...a, sendPush: shouldSendPush })))
       }
 
       dailySyncCache.set(cacheKey, { todayBirthdayCount })

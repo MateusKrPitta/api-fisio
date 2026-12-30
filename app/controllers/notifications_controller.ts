@@ -335,17 +335,30 @@ export default class NotificationsController {
       })
     }
 
-    await WebPushService.sendToUsers([user.id], {
-      title: 'FisMovie • Notificações ativas',
-      body: 'Tudo certo! Você receberá alertas importantes diretamente neste dispositivo.',
+    const result = await WebPushService.sendToUsers([user.id], {
+      title: 'FisMovie • Alertas ativos',
+      body: 'Tudo certo! Você receberá avisos importantes na tela de bloqueio deste dispositivo.',
       url: '/notifications',
       category: 'system',
       severity: 'success',
+      tag: `fismovie-test-${Date.now()}`,
     })
 
+    if (result.totalDevices === 0) {
+      return response.badRequest({
+        error: 'Nenhum dispositivo inscrito encontrado para sua conta. Ative os alertas primeiro.',
+        message: 'Nenhum dispositivo inscrito encontrado para sua conta. Ative os alertas primeiro.',
+      })
+    }
+
     return response.ok({
-      sent: true,
-      message: 'Notificação de teste enviada para seus dispositivos inscritos.',
+      sent: result.sent > 0,
+      deliveredDevices: result.sent,
+      totalDevices: result.totalDevices,
+      message:
+        result.sent > 0
+          ? `Notificação de teste enviada para ${result.sent} dispositivo(s).`
+          : 'Não foi possível entregar o teste. Tente desativar e ativar novamente os alertas.',
     })
   }
 }

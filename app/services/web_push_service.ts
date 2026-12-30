@@ -13,6 +13,12 @@ export interface WebPushPayload {
   severity?: 'info' | 'success' | 'warning' | 'danger'
 }
 
+export interface WebPushSendResult {
+  sent: number
+  failed: number
+  totalDevices: number
+}
+
 export default class WebPushService {
   private static configured = false
 
@@ -47,21 +53,27 @@ export default class WebPushService {
   }
 
   /**
-   * Dispatch push notifications asynchronously to all registered devices of the given user IDs.
+   * Dispatch high-priority push notifications to all registered devices of the given user IDs
+   * so Android (FCM Doze) and iOS (APNs) display them immediately on the lock screen.
    * Automatically prunes expired/revoked endpoints (HTTP 404 / 410).
    */
-  static async sendToUsers(userIds: number[], payload: WebPushPayload): Promise<void> {
-    if (!userIds.length || !this.ensureConfigured()) return
+  static async sendToUsers(
+    userIds: number[],
+    payload: WebPushPayload
+  ): Promise<WebPushSendResult> {
+    if (!userIds.length || !this.ensureConfigured()) {
+      return { sent: 0, failed: 0, totalDevices: 0 }
+    }
 
     try {
       const uniqueIds = Array.from(new Set(userIds.filter((id) => Number.isInteger(id) && id > 0)))
-      if (!uniqueIds.length) return
+      if (!uniqueIds.length) return { sent: 0, failed: 0, totalDevices: 0 }
 
       const subscriptions = await PushSubscription.query()
         .select('id', 'user_id', 'endpoint', 'p256dh', 'auth')
         .whereIn('user_id', uniqueIds)
 
-      if (!subscriptions.length) return
+      if (!subscriptions.length) return { sent: 0, failed: 0, totalDevices: 0 }
 
       const safeUrl =
         payload.url && payload.url.startsWith('/')
@@ -70,17 +82,22 @@ export default class WebPushService {
           ? '/notifications'
           : '/notifications'
 
+      const uniqueTag =
+        payload.tag || `fismovie-${payload.category || 'general'}-${Date.now()}`
+
       const serializedPayload = JSON.stringify({
         title: payload.title.slice(0, 120),
         body: payload.body.slice(0, 260),
         url: safeUrl,
-        tag: payload.tag || `fismovie-${payload.category || 'general'}`,
+        tag: uniqueTag,
         category: payload.category || 'system',
         severity: payload.severity || 'info',
+        timestamp: Date.now(),
       })
 
       const expiredIds: number[] = []
       const deliveredIds: number[] = []
+      let failedCount = 0
 
       await Promise.allSettled(
         subscriptions.map(async (sub) => {
@@ -96,11 +113,12 @@ export default class WebPushService {
               serializedPayload,
               {
                 TTL: 60 * 60 * 24, // 24h
-                urgency: payload.severity === 'danger' ? 'high' : 'normal',
+                urgency: 'high', // Required for Android FCM Doze & iOS APNs lock-screen wake
               }
             )
             deliveredIds.push(sub.id)
           } catch (err: any) {
+            failedCount += 1
             const statusCode = Number(err?.statusCode || err?.status || 0)
             if (statusCode === 404 || statusCode === 410) {
               expiredIds.push(sub.id)
@@ -122,8 +140,15 @@ export default class WebPushService {
         const nowSql = DateTime.now().toSQL({ includeOffset: false })
         await PushSubscription.query().whereIn('id', deliveredIds).update({ last_used_at: nowSql })
       }
+
+      return {
+        sent: deliveredIds.length,
+        failed: failedCount,
+        totalDevices: subscriptions.length,
+      }
     } catch (err) {
       logger.error({ err }, 'WebPushService.sendToUsers failure')
+      return { sent: 0, failed: 0, totalDevices: 0 }
     }
   }
 }
