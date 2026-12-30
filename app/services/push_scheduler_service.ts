@@ -106,14 +106,18 @@ export default class PushSchedulerService {
 
           const timeLabel = String(app.startTime).slice(0, 5)
           const patientName = app.patient?.name || 'Paciente'
+          const timingText =
+            diffMinutes <= 5
+              ? `${patientName} começa em instantes.`
+              : `${patientName} em ${diffMinutes} min.`
 
           remindersToCreate.push({
             userId: user.id,
             companyId: user.companyId ?? null,
             category: 'schedule' as const,
             severity: 'info' as const,
-            title: `Atendimento às ${timeLabel}`,
-            message: `${patientName} tem sessão em ${diffMinutes} min (${timeLabel}). Toque para abrir a agenda.`,
+            title: `Próximo atendimento · ${timeLabel}`,
+            message: timingText,
             link: '/atendimentos',
             dedupeKey: `push_upcoming_appt:${app.id}:user:${user.id}`,
             sendPush: true,

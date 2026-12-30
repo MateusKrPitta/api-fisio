@@ -336,8 +336,8 @@ export default class NotificationsController {
     }
 
     const result = await WebPushService.sendToUsers([user.id], {
-      title: 'FisMovie • Alertas ativos',
-      body: 'Tudo certo! Você receberá avisos importantes na tela de bloqueio deste dispositivo.',
+      title: 'Alertas ativados',
+      body: 'Tudo certo! Seus avisos aparecerão aqui na tela de bloqueio.',
       url: '/notifications',
       category: 'system',
       severity: 'success',

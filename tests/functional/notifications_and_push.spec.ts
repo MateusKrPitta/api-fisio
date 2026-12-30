@@ -245,7 +245,7 @@ test.group('Notifications, Release Eligibility & Web Push Security', (group) => 
     const res1 = await client.get('/api/v1/notifications?category=schedule').loginAs(physio)
     res1.assertStatus(200)
     const scheduleNotifs = (res1.body().data || []).filter((n: any) =>
-      String(n.title || '').includes('agendado para hoje')
+      String(n.title || '').includes('Agenda de hoje')
     )
     assert.equal(scheduleNotifs.length, 1)
     assert.include(scheduleNotifs[0].message, '09:30')
@@ -256,7 +256,7 @@ test.group('Notifications, Release Eligibility & Web Push Security', (group) => 
     const res2 = await client.get('/api/v1/notifications?category=schedule').loginAs(physio)
     res2.assertStatus(200)
     const scheduleNotifs2 = (res2.body().data || []).filter((n: any) =>
-      String(n.title || '').includes('agendado para hoje')
+      String(n.title || '').includes('Agenda de hoje')
     )
     assert.equal(scheduleNotifs2.length, 1)
 
@@ -264,7 +264,7 @@ test.group('Notifications, Release Eligibility & Web Push Security', (group) => 
     const superRes = await client.get('/api/v1/notifications').loginAs(superadmin)
     superRes.assertStatus(200)
     const leaked = (superRes.body().data || []).find((n: any) =>
-      String(n.title || '').includes('agendado para hoje')
+      String(n.title || '').includes('Agenda de hoje')
     )
     assert.isUndefined(leaked)
   })
@@ -339,7 +339,7 @@ test.group('Notifications, Release Eligibility & Web Push Security', (group) => 
     const created = await Notification.query()
       .where('user_id', physio.id)
       .where('category', 'schedule')
-    const upcomingNotifs = created.filter((n) => n.title.includes('Atendimento às 14:00'))
+    const upcomingNotifs = created.filter((n) => n.title.includes('Próximo atendimento · 14:00'))
     assert.equal(upcomingNotifs.length, 1)
     assert.include(upcomingNotifs[0].message, 'Ana Próxima Sessão')
     assert.equal(created.filter((n) => n.title.includes('17:00')).length, 0)
@@ -348,7 +348,7 @@ test.group('Notifications, Release Eligibility & Web Push Security', (group) => 
     await PushSchedulerService.runCycle({ referenceNow: refNow, skipConfigCheck: true })
     const afterSecondRun = await Notification.query()
       .where('user_id', physio.id)
-      .where('title', 'Atendimento às 14:00')
+      .where('title', 'Próximo atendimento · 14:00')
     assert.equal(afterSecondRun.length, 1)
   })
 })

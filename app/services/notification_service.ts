@@ -290,8 +290,8 @@ export default class NotificationService {
           companyId: params.companyId ?? null,
           category: 'schedule',
           severity: 'info',
-          title: 'Novo atendimento agendado',
-          message: `${params.actorName} agendou ${params.patientName} para ${formattedDate} às ${params.startTime}.`,
+          title: `Novo agendamento · ${params.startTime}`,
+          message: `${params.patientName} em ${formattedDate} (por ${params.actorName}).`,
           link: '/appointments',
           dedupeKey: `appt_assigned:${params.appointmentId}:user:${params.assignedUserId}`,
         },
@@ -561,7 +561,7 @@ export default class NotificationService {
           const firstTime = firstApp.startTime ? String(firstApp.startTime).slice(0, 5) : ''
           const firstPatient = firstApp.patient?.name || 'Paciente'
           const firstPreview = firstTime
-            ? `Primeiro às ${firstTime} (${firstPatient}).`
+            ? `Primeiro às ${firstTime} com ${firstPatient}.`
             : `Primeiro atendimento: ${firstPatient}.`
 
           alerts.push({
@@ -571,9 +571,9 @@ export default class NotificationService {
             severity: 'info',
             title:
               todayAgendaCount === 1
-                ? '1 atendimento agendado para hoje'
-                : `${todayAgendaCount} atendimentos agendados para hoje`,
-            message: `${firstPreview} Acompanhe sua agenda do dia e confirme pelo WhatsApp.`,
+                ? 'Agenda de hoje · 1 atendimento'
+                : `Agenda de hoje · ${todayAgendaCount} atendimentos`,
+            message: firstPreview,
             link: '/atendimentos',
             dedupeKey: `daily_today_agenda:${todayStr}:user:${user.id}`,
           })
@@ -653,9 +653,12 @@ export default class NotificationService {
             severity: 'warning',
             title:
               pendingEvolCount === 1
-                ? '1 evolução clínica pendente'
-                : `${pendingEvolCount} evoluções clínicas pendentes`,
-            message: 'Existem atendimentos realizados aguardando registro de evolução no prontuário.',
+                ? '1 evolução pendente'
+                : `${pendingEvolCount} evoluções pendentes`,
+            message:
+              pendingEvolCount === 1
+                ? 'Você tem 1 atendimento aguardando registro de evolução.'
+                : `Você tem ${pendingEvolCount} atendimentos aguardando registro de evolução.`,
             link: '/evolutions',
             dedupeKey: `daily_evol:${todayStr}:user:${user.id}`,
           })
