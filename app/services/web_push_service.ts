@@ -1,4 +1,4 @@
-import webpush from 'web-push'
+import * as webpush from 'web-push'
 import env from '#start/env'
 import logger from '@adonisjs/core/services/logger'
 import PushSubscription from '#models/push_subscription'
