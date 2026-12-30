@@ -7,6 +7,7 @@ import { createPatientValidator, updatePatientValidator } from '#validators/pati
 import { DateTime } from 'luxon'
 import PatientPolicy from '#policies/patient_policy'
 import AuditService from '#services/audit_service'
+import TenantGuardService from '#services/tenant_guard_service'
 import db from '@adonisjs/lucid/services/db'
 
 function checkTimeOverlap(startA: string, endA: string, startB: string, endB: string): boolean {
@@ -65,17 +66,20 @@ export default class PatientsController {
    */
   async show({ auth, params, response, bouncer }: HttpContext) {
     const user = auth.getUserOrFail()
+    const isSecretary = user.role === 'secretary'
 
     const query = Patient.query()
       .where('id', params.id)
       .preload('template', (tQuery) => tQuery.select('id', 'title'))
       .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'email', 'crefito'))
-      .preload('appointments', (aQuery) =>
+      .preload('appointments', (aQuery) => {
+        if (isSecretary) {
+          aQuery.select('id', 'patient_id', 'user_id', 'date', 'start_time', 'end_time', 'specialty', 'status')
+        }
         aQuery.orderBy('date', 'asc').orderBy('start_time', 'asc').limit(100)
-      )
+      })
 
     this.applyScope(query, user)
-
 
     const patient = await query.first()
 
@@ -84,6 +88,12 @@ export default class PatientsController {
     }
 
     await bouncer.with(PatientPolicy).authorize('view', patient)
+
+    if (isSecretary) {
+      const serialized = patient.serialize()
+      serialized.notes = null
+      return serialized
+    }
 
     return patient
   }
@@ -232,7 +242,12 @@ export default class PatientsController {
     const maritalStatus = request.input('maritalStatus') ?? request.input('marital_status') ?? payload.maritalStatus ?? payload.marital_status ?? null
     const emergencyContact = request.input('emergencyContact') ?? request.input('emergency_contact') ?? payload.emergencyContact ?? payload.emergency_contact ?? null
 
-    const assignedUserId = request.input('userId') ? Number(request.input('userId')) : user.id
+    const assignedUserId =
+      user.role === 'physiotherapist'
+        ? user.id
+        : request.input('userId')
+        ? Number(request.input('userId'))
+        : user.id
 
     // Validação multi-tenant do profissional responsável
     if (user.role !== 'superadmin' && assignedUserId !== user.id) {
@@ -240,6 +255,13 @@ export default class PatientsController {
       if (!targetUser || !user.companyId || targetUser.companyId !== user.companyId) {
         return response.forbidden({ error: 'Profissional inválido ou pertencente a outra clínica.' })
       }
+    }
+
+    if (templateId && !(await TenantGuardService.canAccessTemplate(templateId, user))) {
+      return response.forbidden({
+        error: 'Ficha técnica inválida ou pertencente a outra clínica.',
+        message: 'Ficha técnica inválida ou pertencente a outra clínica.',
+      })
     }
 
     const patient = await Patient.create({
@@ -476,9 +498,11 @@ export default class PatientsController {
     if (payload.gender) patient.gender = payload.gender
     if (payload.phone) patient.phone = payload.phone
     if (payload.email !== undefined) patient.email = payload.email || null
-    if (payload.notes !== undefined) patient.notes = payload.notes || null
+    if (payload.notes !== undefined && user.role !== 'secretary') {
+      patient.notes = payload.notes || null
+    }
 
-    if (sessionRateRaw !== undefined) {
+    if (sessionRateRaw !== undefined && (user.role === 'superadmin' || user.role === 'clinic_admin')) {
       const newRate = Number(sessionRateRaw) || 0
       patient.sessionRate = newRate
       // Atualiza lançamentos financeiros pendentes futuros com o novo valor da sessão
@@ -490,7 +514,15 @@ export default class PatientsController {
 
     if (maritalStatus !== undefined) patient.maritalStatus = maritalStatus || null
     if (emergencyContact !== undefined) patient.emergencyContact = emergencyContact || null
-    if (templateId !== undefined) patient.templateId = templateId ? Number(templateId) : null
+    if (templateId !== undefined) {
+      if (templateId && !(await TenantGuardService.canAccessTemplate(templateId, user))) {
+        return response.forbidden({
+          error: 'Ficha técnica inválida ou pertencente a outra clínica.',
+          message: 'Ficha técnica inválida ou pertencente a outra clínica.',
+        })
+      }
+      patient.templateId = templateId ? Number(templateId) : null
+    }
 
     if (assignedUserId && (user.role === 'superadmin' || user.role === 'clinic_admin' || user.role === 'secretary')) {
       const newUserId = Number(assignedUserId)

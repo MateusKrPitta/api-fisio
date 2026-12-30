@@ -20,22 +20,29 @@ router.get('/', () => {
 
 router
   .group(() => {
-    // Public evaluation preview & digital signature endpoints (no login required)
+    // Public evaluation preview & digital signature endpoints (no login required, rate-limited)
     const PatientFormRecordsController = () => import('#controllers/patient_form_records_controller')
     const SatisfactionSurveysController = () => import('#controllers/satisfaction_surveys_controller')
-    router.get('public/evaluations/:token', [PatientFormRecordsController, 'showPublic'])
+    router.get('public/evaluations/:token', [PatientFormRecordsController, 'showPublic']).use(publicSignatureLimiter)
     router.post('public/evaluations/:token/sign', [PatientFormRecordsController, 'signPublic']).use(publicSignatureLimiter)
-    router.get('public/satisfaction-surveys/:token', [SatisfactionSurveysController, 'showPublic'])
+    router.get('public/satisfaction-surveys/:token', [SatisfactionSurveysController, 'showPublic']).use(publicSignatureLimiter)
     router.post('public/satisfaction-surveys/:token', [SatisfactionSurveysController, 'submitPublic']).use(publicSignatureLimiter)
 
-    // Initial database seeding trigger endpoint (Protected: dev localhost only or with valid secret key)
+    // Initial database seeding trigger endpoint (Protected: explicit local dev or constant-time SEED_SECRET_KEY)
     router.get('system-init-seed', async ({ request, response }) => {
-      const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV
+      const crypto = await import('node:crypto')
+      const isDev = process.env.NODE_ENV === 'development'
       const isLocalhost = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.ip())
-      const secretKey = process.env.SEED_SECRET_KEY
-      const providedKey = request.header('x-seed-key')
+      const secretKey = process.env.SEED_SECRET_KEY || ''
+      const providedKey = request.header('x-seed-key') || ''
 
-      const authorizedWithKey = Boolean(secretKey && providedKey === secretKey)
+      let authorizedWithKey = false
+      if (secretKey && providedKey) {
+        const expectedBuf = Buffer.from(secretKey, 'utf8')
+        const providedBuf = Buffer.from(providedKey, 'utf8')
+        authorizedWithKey =
+          expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf)
+      }
       const authorizedInLocalDev = Boolean(isDev && isLocalhost)
 
       if (!authorizedWithKey && !authorizedInLocalDev) {
@@ -43,7 +50,6 @@ router
           error: 'Acesso negado. A rota de inicialização do sistema é restrita a ambiente local de desenvolvimento ou requer SEED_SECRET_KEY válida.',
         })
       }
-
 
       const User = (await import('#models/user')).default
       const Company = (await import('#models/company')).default
@@ -61,14 +67,9 @@ router
         }
       )
 
-      let admin = await User.findBy('email', 'admin@sistema.com.br')
-      if (admin) {
-        admin.password = 'admin'
-        admin.role = 'superadmin'
-        admin.active = true
-        await admin.save()
-      } else {
-        admin = await User.create({
+      const existingAdmin = await User.findBy('email', 'admin@sistema.com.br')
+      if (!existingAdmin) {
+        await User.create({
           fullName: 'Administrador Master',
           email: 'admin@sistema.com.br',
           password: 'admin',
@@ -78,15 +79,9 @@ router
         })
       }
 
-      let milene = await User.findBy('email', 'milene@crefito.com.br')
-      if (milene) {
-        milene.password = 'admin'
-        milene.role = 'clinic_admin'
-        milene.companyId = company.id
-        milene.active = true
-        await milene.save()
-      } else {
-        milene = await User.create({
+      const existingMilene = await User.findBy('email', 'milene@crefito.com.br')
+      if (!existingMilene) {
+        await User.create({
           fullName: 'Dra. Milene Salmazo',
           email: 'milene@crefito.com.br',
           crefito: '123456-F',
@@ -98,7 +93,7 @@ router
       }
 
       return { success: true, message: 'Seeds executados com sucesso no banco de dados!' }
-    })
+    }).use(publicSignatureLimiter)
 
     router
       .group(() => {
@@ -241,9 +236,9 @@ router
         const NotificationsController = () => import('#controllers/notifications_controller')
         router.get('notifications/unread-count', [NotificationsController, 'unreadCount'])
         router.get('notifications/push/vapid-key', [NotificationsController, 'vapidPublicKey'])
-        router.post('notifications/push/subscribe', [NotificationsController, 'subscribePush'])
+        router.post('notifications/push/subscribe', [NotificationsController, 'subscribePush']).use(publicSignatureLimiter)
         router.post('notifications/push/unsubscribe', [NotificationsController, 'unsubscribePush'])
-        router.post('notifications/push/test', [NotificationsController, 'sendTestPush'])
+        router.post('notifications/push/test', [NotificationsController, 'sendTestPush']).use(publicSignatureLimiter)
         router.get('notifications/releases/:version', [NotificationsController, 'showRelease'])
         router.post('notifications/releases/:version/seen', [NotificationsController, 'markReleaseSeen'])
         router.get('notifications', [NotificationsController, 'index'])

@@ -9,7 +9,7 @@ export default class EvaluationsController {
     if (user.role === 'superadmin') {
       return query
     }
-    if (user.role === 'clinic_admin' || user.role === 'secretary') {
+    if (user.role === 'clinic_admin') {
       if (user.companyId) {
         return query.where((q: any) => {
           q.where('company_id', user.companyId).orWhere('user_id', user.id)
@@ -25,6 +25,12 @@ export default class EvaluationsController {
    */
   async index({ auth, params, response }: HttpContext) {
     const user = auth.getUserOrFail()
+    if (user.role === 'secretary') {
+      return response.forbidden({
+        error: 'Secretárias não têm permissão para acessar avaliações clínicas.',
+        message: 'Secretárias não têm permissão para acessar avaliações clínicas.',
+      })
+    }
 
     const patientQuery = Patient.query().select('id').where('id', params.patientId)
     this.applyPatientScope(patientQuery, user)
@@ -47,6 +53,12 @@ export default class EvaluationsController {
    */
   async store({ auth, params, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
+    if (user.role === 'secretary') {
+      return response.forbidden({
+        error: 'Secretárias não têm permissão para registrar avaliações clínicas.',
+        message: 'Secretárias não têm permissão para registrar avaliações clínicas.',
+      })
+    }
 
     const patientQuery = Patient.query().where('id', params.patientId)
     this.applyPatientScope(patientQuery, user)

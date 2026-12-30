@@ -74,7 +74,9 @@ export default class CompaniesController {
       return response.forbidden({ message: 'Acesso negado.' })
     }
 
-    const company = await Company.query()
+    const canViewBilling = currentUser.role === 'superadmin' || currentUser.role === 'clinic_admin'
+
+    const companyQuery = Company.query()
       .select(
         'id',
         'name',
@@ -95,13 +97,17 @@ export default class CompaniesController {
         'last_payment_date'
       )
       .where('id', Number(params.id))
-      .preload('subscriptionInvoices', (iQuery) =>
+
+    if (canViewBilling) {
+      companyQuery.preload('subscriptionInvoices', (iQuery) =>
         iQuery
           .select('id', 'company_id', 'title', 'amount', 'due_date', 'status')
           .orderBy('dueDate', 'desc')
           .limit(12)
       )
-      .firstOrFail()
+    }
+
+    const company = await companyQuery.firstOrFail()
 
     return response.ok({
       id: company.id,
@@ -116,12 +122,16 @@ export default class CompaniesController {
       plan: company.plan || 'bronze',
       maxPhysios: company.maxPhysios,
       maxSecretaries: company.maxSecretaries,
-      subscriptionStatus: company.subscriptionStatus || 'trial',
-      trialEndsAt: company.trialEndsAt,
-      dueDay: company.dueDay || 10,
-      monthlyPrice: company.monthlyPrice ? Number(company.monthlyPrice) : 99.0,
-      lastPaymentDate: company.lastPaymentDate,
-      subscriptionInvoices: company.subscriptionInvoices || [],
+      ...(canViewBilling
+        ? {
+            subscriptionStatus: company.subscriptionStatus || 'trial',
+            trialEndsAt: company.trialEndsAt,
+            dueDay: company.dueDay || 10,
+            monthlyPrice: company.monthlyPrice ? Number(company.monthlyPrice) : 99.0,
+            lastPaymentDate: company.lastPaymentDate,
+            subscriptionInvoices: company.subscriptionInvoices || [],
+          }
+        : {}),
     })
   }
 

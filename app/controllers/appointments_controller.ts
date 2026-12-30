@@ -8,6 +8,7 @@ import db from '@adonisjs/lucid/services/db'
 import AppointmentPolicy from '#policies/appointment_policy'
 import AuditService from '#services/audit_service'
 import NotificationService from '#services/notification_service'
+import TenantGuardService from '#services/tenant_guard_service'
 
 function checkTimeOverlap(startA: string, endA: string, startB: string, endB: string): boolean {
   const eA = endA && endA > startA ? endA : startA
@@ -188,6 +189,7 @@ export default class AppointmentsController {
    */
   async show({ auth, params, response, bouncer }: HttpContext) {
     const user = auth.getUserOrFail()
+    const isSecretary = user.role === 'secretary'
 
     const query = Appointment.query()
       .where('appointments.id', params.id)
@@ -197,9 +199,12 @@ export default class AppointmentsController {
           .select('id', 'name', 'phone', 'user_id')
           .preload('user', (u) => u.select('id', 'full_name'))
       })
-      .preload('financialRecord', (fQuery) =>
+
+    if (!isSecretary) {
+      query.preload('financialRecord', (fQuery) =>
         fQuery.select('id', 'appointment_id', 'status', 'paid_at')
       )
+    }
 
     this.applyScope(query, user)
 
@@ -220,6 +225,12 @@ export default class AppointmentsController {
     const serialized = appointment.serialize()
     serialized.has_evolution = hasEvolution
     serialized.hasEvolution = hasEvolution
+
+    if (isSecretary) {
+      serialized.notes = null
+      serialized.images = []
+      serialized.financialRecord = null
+    }
 
     const physioName =
       appointment.user?.fullName ||
@@ -249,10 +260,16 @@ export default class AppointmentsController {
       const parsedStart = DateTime.fromFormat(startTime, 'HH:mm')
       endTime = parsedStart.isValid ? parsedStart.plus({ hours: 1 }).toFormat('HH:mm') : '15:00'
     }
-    const notes = request.input('notes')
-    const images = request.input('images')
+    const isSecretary = user.role === 'secretary'
+    const notes = isSecretary ? null : request.input('notes')
+    const images = isSecretary ? [] : request.input('images')
     const initialStatus = request.input('status', 'pendente')
-    const assignedUserId = request.input('userId') ? Number(request.input('userId')) : user.id
+    const assignedUserId =
+      user.role === 'physiotherapist'
+        ? user.id
+        : request.input('userId')
+        ? Number(request.input('userId'))
+        : user.id
 
     // Validação multi-tenant do profissional atribuído
     if (user.role !== 'superadmin' && assignedUserId !== user.id) {
@@ -262,16 +279,23 @@ export default class AppointmentsController {
       }
     }
 
+    if (templateId && !(await TenantGuardService.canAccessTemplate(templateId, user))) {
+      return response.forbidden({
+        error: 'Ficha técnica inválida ou pertencente a outra clínica.',
+        message: 'Ficha técnica inválida ou pertencente a outra clínica.',
+      })
+    }
+
     // Validation
     if (!patientId || !dateStr || !startTime) {
       return response.badRequest({ error: 'Todos os campos obrigatórios devem ser preenchidos.' })
     }
 
-    // Verify patient access
+    // Verify patient access strictly by RBAC (physiotherapist only accesses own patients)
     const pQuery = Patient.query().where('id', patientId)
     if (user.role === 'superadmin') {
       // access all
-    } else if (user.companyId) {
+    } else if ((user.role === 'clinic_admin' || user.role === 'secretary') && user.companyId) {
       const cId = user.companyId
       pQuery.where((q) => q.where('company_id', cId).orWhere('user_id', user.id))
     } else {
@@ -417,12 +441,21 @@ export default class AppointmentsController {
       }
     }
 
+    if (templateId !== undefined && templateId && !(await TenantGuardService.canAccessTemplate(templateId, user))) {
+      return response.forbidden({
+        error: 'Ficha técnica inválida ou pertencente a outra clínica.',
+        message: 'Ficha técnica inválida ou pertencente a outra clínica.',
+      })
+    }
+
     if (status) appointment.status = status
     if (date) appointment.date = DateTime.fromISO(date)
     if (startTime) appointment.startTime = startTime
     if (endTime) appointment.endTime = endTime
-    if (notes !== undefined) appointment.notes = notes
-    if (images !== undefined) appointment.images = images
+    if (user.role !== 'secretary') {
+      if (notes !== undefined) appointment.notes = notes
+      if (images !== undefined) appointment.images = images
+    }
     if (specialty) appointment.specialty = specialty
     if (templateId !== undefined) appointment.templateId = templateId ? Number(templateId) : null
     if (userId && (user.role === 'superadmin' || user.role === 'clinic_admin' || user.role === 'secretary')) {
@@ -464,7 +497,13 @@ export default class AppointmentsController {
 
     const patient = await Patient.find(appointment.patientId)
     const patientName = patient ? (patient.fullName || patient.name) : 'Paciente'
-    const finalAmount = amount ? Number(amount) : (patient ? Number(patient.sessionRate || 0) : 0)
+    const canOverrideAmount = user.role === 'superadmin' || user.role === 'clinic_admin'
+    const finalAmount =
+      canOverrideAmount && amount !== undefined && amount !== null && Number(amount) > 0
+        ? Number(amount)
+        : patient
+        ? Number(patient.sessionRate || 0)
+        : 0
 
     let financialRecord = await FinancialRecord.query()
       .where('appointment_id', appointment.id)

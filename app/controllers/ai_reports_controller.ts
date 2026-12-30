@@ -12,7 +12,7 @@ export default class AiReportsController {
     if (user.role === 'superadmin') {
       return await query.first()
     }
-    if (user.companyId) {
+    if (user.role === 'clinic_admin' && user.companyId) {
       query.where((q: any) => {
         q.where('company_id', user.companyId).orWhere('user_id', user.id)
       })

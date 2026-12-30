@@ -7,6 +7,7 @@ import { DateTime } from 'luxon'
 import crypto from 'node:crypto'
 import AuditService from '#services/audit_service'
 import NotificationService from '#services/notification_service'
+import TenantGuardService from '#services/tenant_guard_service'
 
 export default class PatientFormRecordsController {
   private async getPatientScoped(patientId: number | string, user: any) {
@@ -17,11 +18,12 @@ export default class PatientFormRecordsController {
     if (user.role === 'superadmin') {
       return await query.first()
     }
-    if (user.companyId) {
+    if (user.role === 'clinic_admin' && user.companyId) {
       query.where((q: any) => {
         q.where('company_id', user.companyId).orWhere('user_id', user.id)
       })
     } else {
+      // physiotherapist (or admin without companyId) only accesses own assigned patients
       query.where('user_id', user.id)
     }
     return await query.first()
@@ -263,6 +265,13 @@ export default class PatientFormRecordsController {
       return response.badRequest({ error: 'As respostas do formulário são obrigatórias.' })
     }
 
+    if (templateId && !(await TenantGuardService.canAccessTemplate(templateId, user))) {
+      return response.forbidden({
+        error: 'Ficha técnica inválida ou pertencente a outra clínica.',
+        message: 'Ficha técnica inválida ou pertencente a outra clínica.',
+      })
+    }
+
     const rDate = recordDate ? DateTime.fromISO(recordDate) : DateTime.now()
     const signatureToken = crypto.randomUUID()
 
@@ -282,8 +291,8 @@ export default class PatientFormRecordsController {
       signedByCpf: null,
     })
 
-    await record.load('template')
-    await record.load('user')
+    await record.load('template', (tQuery) => tQuery.select('id', 'title', 'description', 'module_ids'))
+    await record.load('user', (uQuery) => uQuery.select('id', 'full_name', 'crefito'))
 
     // Sincronizar com agendamento do paciente na data para marcar evolução como preenchida
     try {
@@ -351,6 +360,13 @@ export default class PatientFormRecordsController {
       return response.forbidden({ error: 'Acesso não autorizado a este registro.' })
     }
 
+    if (record.signatureStatus === 'assinado') {
+      return response.conflict({
+        error: 'Esta avaliação já foi assinada digitalmente pelo paciente e não pode ser alterada.',
+        message: 'Esta avaliação já foi assinada digitalmente pelo paciente e não pode ser alterada.',
+      })
+    }
+
     const { templateId, recordDate, answers, notes, images } = request.only([
       'templateId',
       'recordDate',
@@ -358,6 +374,13 @@ export default class PatientFormRecordsController {
       'notes',
       'images',
     ])
+
+    if (templateId && !(await TenantGuardService.canAccessTemplate(templateId, user))) {
+      return response.forbidden({
+        error: 'Ficha técnica inválida ou pertencente a outra clínica.',
+        message: 'Ficha técnica inválida ou pertencente a outra clínica.',
+      })
+    }
 
     if (recordDate) {
       record.recordDate = DateTime.fromISO(recordDate)
@@ -380,8 +403,8 @@ export default class PatientFormRecordsController {
     }
 
     await record.save()
-    await record.load('template')
-    await record.load('user')
+    await record.load('template', (tQuery) => tQuery.select('id', 'title', 'description', 'module_ids'))
+    await record.load('user', (uQuery) => uQuery.select('id', 'full_name', 'crefito'))
     return response.ok(record)
   }
 

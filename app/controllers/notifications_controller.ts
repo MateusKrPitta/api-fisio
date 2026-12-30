@@ -3,6 +3,7 @@ import Notification, { type NotificationCategory } from '#models/notification'
 import PushSubscription from '#models/push_subscription'
 import NotificationService from '#services/notification_service'
 import WebPushService from '#services/web_push_service'
+import TenantGuardService from '#services/tenant_guard_service'
 import {
   subscribePushValidator,
   unsubscribePushValidator,
@@ -278,10 +279,10 @@ export default class NotificationsController {
     const user = auth.getUserOrFail()
     const payload = await request.validateUsing(subscribePushValidator)
 
-    if (!payload.endpoint.startsWith('https://')) {
+    if (!TenantGuardService.isAllowedPushEndpoint(payload.endpoint)) {
       return response.badRequest({
-        error: 'Endpoint de push inválido (HTTPS obrigatório).',
-        message: 'Endpoint de push inválido (HTTPS obrigatório).',
+        error: 'Endpoint de push inválido ou provedor não autorizado.',
+        message: 'Endpoint de push inválido ou provedor não autorizado.',
       })
     }
 

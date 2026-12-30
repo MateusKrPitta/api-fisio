@@ -8,11 +8,14 @@ import NotificationService from '#services/notification_service'
 
 export default class SatisfactionSurveysController {
   private async getPatientScoped(patientId: number | string, user: any) {
+    if (user.role === 'secretary') {
+      return null
+    }
     const query = Patient.query().select('id', 'company_id').where('id', patientId)
     if (user.role === 'superadmin') {
       return await query.first()
     }
-    if (user.companyId) {
+    if (user.role === 'clinic_admin' && user.companyId) {
       query.where((q: any) => {
         q.where('company_id', user.companyId).orWhere('user_id', user.id)
       })
@@ -170,11 +173,19 @@ export default class SatisfactionSurveysController {
       'feedback',
     ])
 
-    if (npsScore === undefined || npsScore === null || npsScore < 0 || npsScore > 10) {
+    const parsedScore = Number(npsScore)
+    if (
+      npsScore === undefined ||
+      npsScore === null ||
+      npsScore === '' ||
+      !Number.isFinite(parsedScore) ||
+      parsedScore < 0 ||
+      parsedScore > 10
+    ) {
       return response.badRequest({ error: 'Por favor, selecione uma nota de recomendação de 0 a 10.' })
     }
 
-    survey.npsScore = Number(npsScore)
+    survey.npsScore = Math.round(parsedScore)
     survey.therapistRating = therapistRating ? Math.min(5, Math.max(1, Number(therapistRating))) : null
     survey.recoveryRating = recoveryRating ? Math.min(5, Math.max(1, Number(recoveryRating))) : null
     survey.structureRating = structureRating ? Math.min(5, Math.max(1, Number(structureRating))) : null
@@ -209,14 +220,24 @@ export default class SatisfactionSurveysController {
    */
   async destroy({ auth, params, response }: HttpContext) {
     const user = auth.getUserOrFail()
+    if (user.role === 'secretary') {
+      return response.forbidden({ error: 'Secretárias não têm permissão para excluir pesquisas de satisfação.' })
+    }
+
     const survey = await SatisfactionSurvey.find(params.id)
     if (!survey) {
       return response.notFound({ error: 'Pesquisa não encontrada.' })
     }
 
-    // Verify company scope strictly (deny if user has no companyId or mismatched companyId)
-    if (user.role !== 'superadmin' && (!user.companyId || survey.companyId !== user.companyId)) {
-      return response.forbidden({ error: 'Acesso negado.' })
+    // Verify scope strictly: clinic_admin by companyId, physiotherapist only own surveys
+    if (user.role === 'clinic_admin') {
+      if (!user.companyId || survey.companyId !== user.companyId) {
+        return response.forbidden({ error: 'Acesso negado.' })
+      }
+    } else if (user.role !== 'superadmin') {
+      if (survey.userId !== user.id) {
+        return response.forbidden({ error: 'Acesso negado.' })
+      }
     }
 
     await survey.delete()

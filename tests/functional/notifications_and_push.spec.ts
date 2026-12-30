@@ -1,0 +1,185 @@
+import { test } from '@japa/runner'
+import testUtils from '@adonisjs/core/services/test_utils'
+import Company from '#models/company'
+import User from '#models/user'
+import Notification from '#models/notification'
+import PushSubscription from '#models/push_subscription'
+import { DateTime } from 'luxon'
+
+test.group('Notifications, Release Eligibility & Web Push Security', (group) => {
+  group.each.setup(() => testUtils.db().withGlobalTransaction())
+
+  test('isolates notifications per user, marks read, and enforces RBAC category allowlist', async ({
+    client,
+    assert,
+  }) => {
+    const company = await Company.create({
+      name: 'Clínica Notif Test',
+      status: 'active',
+      plan: 'silver',
+      subscriptionStatus: 'active',
+    })
+
+    const admin = await User.create({
+      fullName: 'Admin Notif',
+      email: `notif-admin-${Date.now()}@test.local`,
+      password: 'Password123!',
+      role: 'clinic_admin',
+      crefito: 'CREFITO-N1',
+      companyId: company.id,
+      active: true,
+    })
+
+    const secretary = await User.create({
+      fullName: 'Sec Notif',
+      email: `notif-sec-${Date.now()}@test.local`,
+      password: 'Password123!',
+      role: 'secretary',
+      crefito: 'SEC-N1',
+      companyId: company.id,
+      active: true,
+    })
+
+    const adminNotif = await Notification.create({
+      userId: admin.id,
+      companyId: company.id,
+      category: 'financial',
+      severity: 'warning',
+      title: 'Estorno registrado',
+      message: 'Baixa estornada',
+      link: '/financial',
+    })
+
+    // Secretary cannot read or mark Admin's notification as read
+    const readOtherRes = await client
+      .patch(`/api/v1/notifications/${adminNotif.id}/read`)
+      .loginAs(secretary)
+    readOtherRes.assertStatus(404)
+
+    // Admin sees own notification and can mark it as read
+    const listRes = await client.get('/api/v1/notifications?onlyUnread=true').loginAs(admin)
+    listRes.assertStatus(200)
+    const found = (listRes.body().data || []).find((n: any) => n.id === adminNotif.id)
+    assert.isDefined(found)
+
+    const markRes = await client
+      .patch(`/api/v1/notifications/${adminNotif.id}/read`)
+      .loginAs(admin)
+    markRes.assertStatus(200)
+    assert.isNotNull(markRes.body().readAt)
+  })
+
+  test('blocks SSRF endpoints on Web Push subscribe and persists valid gateway with p256dh column', async ({
+    client,
+    assert,
+  }) => {
+    const company = await Company.create({
+      name: 'Clínica Push Test',
+      status: 'active',
+      plan: 'silver',
+      subscriptionStatus: 'active',
+    })
+
+    const admin = await User.create({
+      fullName: 'Admin Push',
+      email: `push-admin-${Date.now()}@test.local`,
+      password: 'Password123!',
+      role: 'clinic_admin',
+      crefito: 'CREFITO-N1',
+      companyId: company.id,
+      active: true,
+    })
+
+    // 1. SSRF attempt to arbitrary / internal host must be rejected (400)
+    const ssrfRes = await client
+      .post('/api/v1/notifications/push/subscribe')
+      .json({
+        endpoint: 'https://internal.corp.local/steal-secret',
+        keys: { p256dh: 'BOr7fakeKeyBase64Value123456', auth: 'authSecret123' },
+      })
+      .loginAs(admin)
+    ssrfRes.assertStatus(400)
+
+    // 2. Valid FCM gateway endpoint succeeds and stores p256dh column properly
+    const validEndpoint = `https://fcm.googleapis.com/fcm/send/test-sub-${Date.now()}`
+    const okRes = await client
+      .post('/api/v1/notifications/push/subscribe')
+      .json({
+        endpoint: validEndpoint,
+        keys: { p256dh: 'BOr7validKeyBase64Value123456', auth: 'authSecret456' },
+      })
+      .loginAs(admin)
+    okRes.assertStatus(200)
+    assert.isTrue(okRes.body().subscribed)
+
+    const saved = await PushSubscription.findBy('endpoint', validEndpoint)
+    assert.isNotNull(saved)
+    assert.equal(saved?.p256dh, 'BOr7validKeyBase64Value123456')
+    assert.equal(saved?.userId, admin.id)
+
+    // 3. Unsubscribe removes subscription cleanly
+    const unsubRes = await client
+      .post('/api/v1/notifications/push/unsubscribe')
+      .json({ endpoint: validEndpoint })
+      .loginAs(admin)
+    unsubRes.assertStatus(200)
+    const removed = await PushSubscription.findBy('endpoint', validEndpoint)
+    assert.isNull(removed)
+  })
+
+  test('never shows old releases to newly signed up users, and never repeats once marked seen', async ({
+    client,
+    assert,
+  }) => {
+    const company = await Company.create({
+      name: 'Clínica Release Test',
+      status: 'active',
+      plan: 'silver',
+      subscriptionStatus: 'active',
+    })
+
+    // Existing user created BEFORE v1.4.0 publishedAt (2026-12-30T13:00:00Z)
+    const oldUser = await User.create({
+      fullName: 'Usuário Antigo',
+      email: `old-user-${Date.now()}@test.local`,
+      password: 'Password123!',
+      role: 'clinic_admin',
+      crefito: 'CREFITO-N1',
+      companyId: company.id,
+      active: true,
+    })
+    oldUser.createdAt = DateTime.fromISO('2026-12-01T10:00:00.000Z')
+    await oldUser.save()
+
+    // New user created AFTER v1.4.0 publishedAt
+    const newUser = await User.create({
+      fullName: 'Usuário Novo',
+      email: `new-user-${Date.now()}@test.local`,
+      password: 'Password123!',
+      role: 'clinic_admin',
+      crefito: 'CREFITO-N2',
+      companyId: company.id,
+      active: true,
+    })
+    newUser.createdAt = DateTime.fromISO('2026-12-30T15:00:00.000Z')
+    await newUser.save()
+
+    // New user should NOT see v1.4.0
+    const newUserRes = await client.get('/api/v1/notifications/unread-count').loginAs(newUser)
+    newUserRes.assertStatus(200)
+    assert.isNull(newUserRes.body().pendingRelease)
+
+    // Old user sees v1.4.0 once
+    const oldUserRes1 = await client.get('/api/v1/notifications/unread-count').loginAs(oldUser)
+    oldUserRes1.assertStatus(200)
+    assert.equal(oldUserRes1.body().pendingRelease?.version, '1.4.0')
+
+    // Mark seen -> never shows again
+    const seenRes = await client.post('/api/v1/notifications/releases/1.4.0/seen').loginAs(oldUser)
+    seenRes.assertStatus(200)
+
+    const oldUserRes2 = await client.get('/api/v1/notifications/unread-count').loginAs(oldUser)
+    oldUserRes2.assertStatus(200)
+    assert.isNull(oldUserRes2.body().pendingRelease)
+  })
+})

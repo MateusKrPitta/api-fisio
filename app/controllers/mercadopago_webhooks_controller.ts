@@ -88,7 +88,13 @@ export default class MercadoPagoWebhooksController {
           const expectedAmount = Number(invoice?.amount || 0)
           const currencyValid = !paymentData.currency_id || paymentData.currency_id === 'BRL'
 
-          if (invoice && invoice.status !== 'paid' && currencyValid && paidAmount >= expectedAmount - 0.01) {
+          const settleableStatuses = ['pending', 'overdue']
+          if (
+            invoice &&
+            settleableStatuses.includes(invoice.status) &&
+            currencyValid &&
+            paidAmount >= expectedAmount - 0.01
+          ) {
             invoice.status = 'paid'
             invoice.paidAt = DateTime.now()
             invoice.paymentMethod = (paymentData.payment_type_id as any) || 'pix'

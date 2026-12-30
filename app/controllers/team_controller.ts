@@ -360,9 +360,14 @@ export default class TeamController {
       return response.forbidden({ message: 'Acesso negado.' })
     }
 
+    if (currentUser.role !== 'superadmin' && user.role === 'superadmin') {
+      return response.forbidden({ message: 'Acesso negado.' })
+    }
+
     if (
       currentUser.role === 'clinic_admin' &&
-      user.companyId !== currentUser.companyId
+      user.id !== currentUser.id &&
+      (!currentUser.companyId || user.companyId !== currentUser.companyId)
     ) {
       return response.forbidden({ message: 'Acesso negado a membros de outra clínica.' })
     }
@@ -495,8 +500,8 @@ export default class TeamController {
 
     await user.save()
 
-    // Se o usuário foi desativado, revoga todos os tokens de acesso ativos imediatamente
-    if (wasActive && user.active === false) {
+    // Se o usuário foi desativado ou teve a senha alterada, revoga tokens de acesso ativos
+    if ((wasActive && user.active === false) || Boolean(data.password)) {
       try {
         const tokens = await User.accessTokens.all(user)
         for (const t of tokens) {
@@ -525,9 +530,13 @@ export default class TeamController {
       return response.forbidden({ message: 'Acesso restrito a administradores.' })
     }
 
+    if (currentUser.role !== 'superadmin' && user.role === 'superadmin') {
+      return response.forbidden({ message: 'Acesso negado.' })
+    }
+
     if (
       currentUser.role === 'clinic_admin' &&
-      user.companyId !== currentUser.companyId
+      (!currentUser.companyId || user.companyId !== currentUser.companyId)
     ) {
       return response.forbidden({ message: 'Acesso negado a membros de outra clínica.' })
     }

@@ -11,7 +11,7 @@ export default class AppointmentPolicy extends BasePolicy {
   }
 
   view(user: User, appointment: Appointment): AuthorizerResponse {
-    if (user.companyId) {
+    if ((user.role === 'clinic_admin' || user.role === 'secretary') && user.companyId) {
       return appointment.companyId === user.companyId || appointment.userId === user.id
     }
     return appointment.userId === user.id

@@ -11,11 +11,15 @@ export default class PatientFormRecordPolicy extends BasePolicy {
   }
 
   async view(user: User, patientFormRecord: PatientFormRecord): Promise<AuthorizerResponse> {
-    if (user.companyId) {
+    if (user.role === 'secretary') {
+      return false
+    }
+    if (user.role === 'clinic_admin' && user.companyId) {
       await patientFormRecord.load('patient')
       return patientFormRecord.patient.companyId === user.companyId || patientFormRecord.userId === user.id
     }
-    return patientFormRecord.userId === user.id
+    await patientFormRecord.load('patient')
+    return patientFormRecord.patient.userId === user.id || patientFormRecord.userId === user.id
   }
 
   async edit(user: User, patientFormRecord: PatientFormRecord): Promise<AuthorizerResponse> {

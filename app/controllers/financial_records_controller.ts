@@ -41,7 +41,7 @@ export default class FinancialRecordsController {
     if (user.role === 'superadmin') {
       return query
     }
-    if (user.companyId && (user.role === 'clinic_admin' || user.role === 'secretary')) {
+    if (user.role === 'clinic_admin' && user.companyId) {
       return query.where((q: any) => {
         q.where('company_id', user.companyId).orWhere('user_id', user.id)
       })
@@ -158,8 +158,15 @@ export default class FinancialRecordsController {
   /**
    * Get financial summary metrics and transaction list with filters.
    */
-  async index({ auth, request }: HttpContext) {
+  async index({ auth, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
+
+    if (user.role !== 'superadmin' && user.role !== 'clinic_admin') {
+      return response.forbidden({
+        error: 'Apenas administradores podem acessar o módulo financeiro.',
+        message: 'Apenas administradores podem acessar o módulo financeiro.',
+      })
+    }
 
     // Auto-sincronizar atendimentos existentes em micro-lotes para não onerar o banco
     try {
@@ -346,23 +353,36 @@ export default class FinancialRecordsController {
       return response.badRequest({ error: 'Valor financeiro inválido.' })
     }
 
-    // Validação multi-tenant das chaves estrangeiras para evitar IDOR cross-tenant
+    // Validação multi-tenant das chaves estrangeiras para evitar IDOR cross-tenant (incluindo companyId null)
     if (user.role !== 'superadmin') {
       if (patientId) {
         const targetPatient = await Patient.find(Number(patientId))
-        if (!targetPatient || (user.companyId && targetPatient.companyId !== user.companyId)) {
+        const allowedPatient =
+          targetPatient &&
+          (user.companyId
+            ? targetPatient.companyId === user.companyId
+            : targetPatient.userId === user.id)
+        if (!allowedPatient) {
           return response.forbidden({ error: 'Paciente inválido ou pertencente a outra clínica.' })
         }
       }
       if (recipientUserId) {
         const targetRecipient = await User.find(Number(recipientUserId))
-        if (!targetRecipient || (user.companyId && targetRecipient.companyId !== user.companyId)) {
+        const allowedRecipient =
+          targetRecipient &&
+          (user.companyId
+            ? targetRecipient.companyId === user.companyId
+            : targetRecipient.id === user.id)
+        if (!allowedRecipient) {
           return response.forbidden({ error: 'Profissional destinatário inválido ou pertencente a outra clínica.' })
         }
       }
       if (appointmentId) {
         const targetApp = await Appointment.find(Number(appointmentId))
-        if (!targetApp || (user.companyId && targetApp.companyId !== user.companyId)) {
+        const allowedApp =
+          targetApp &&
+          (user.companyId ? targetApp.companyId === user.companyId : targetApp.userId === user.id)
+        if (!allowedApp) {
           return response.forbidden({ error: 'Agendamento inválido ou pertencente a outra clínica.' })
         }
       }
@@ -481,7 +501,12 @@ export default class FinancialRecordsController {
     if (recipientUserId !== undefined) {
       if (recipientUserId && user.role !== 'superadmin') {
         const targetRecipient = await User.find(Number(recipientUserId))
-        if (!targetRecipient || (user.companyId && targetRecipient.companyId !== user.companyId)) {
+        const allowedRecipient =
+          targetRecipient &&
+          (user.companyId
+            ? targetRecipient.companyId === user.companyId
+            : targetRecipient.id === user.id)
+        if (!allowedRecipient) {
           return response.forbidden({ error: 'Profissional destinatário inválido ou pertencente a outra clínica.' })
         }
       }
