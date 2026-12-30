@@ -2,12 +2,18 @@ import { test } from '@japa/runner'
 import testUtils from '@adonisjs/core/services/test_utils'
 import Company from '#models/company'
 import User from '#models/user'
+import Patient from '#models/patient'
+import Appointment from '#models/appointment'
 import Notification from '#models/notification'
 import PushSubscription from '#models/push_subscription'
+import NotificationService from '#services/notification_service'
 import { DateTime } from 'luxon'
 
 test.group('Notifications, Release Eligibility & Web Push Security', (group) => {
-  group.each.setup(() => testUtils.db().withGlobalTransaction())
+  group.each.setup(() => {
+    NotificationService.clearDailySyncCache()
+    return testUtils.db().withGlobalTransaction()
+  })
 
   test('isolates notifications per user, marks read, and enforces RBAC category allowlist', async ({
     client,
@@ -181,5 +187,84 @@ test.group('Notifications, Release Eligibility & Web Push Security', (group) => 
     const oldUserRes2 = await client.get('/api/v1/notifications/unread-count').loginAs(oldUser)
     oldUserRes2.assertStatus(200)
     assert.isNull(oldUserRes2.body().pendingRelease)
+  })
+
+  test('generates deduplicated daily agenda digest for clinic roles and never for superadmin', async ({
+    client,
+    assert,
+  }) => {
+    const company = await Company.create({
+      name: 'Clínica Digest Test',
+      status: 'active',
+      plan: 'silver',
+      subscriptionStatus: 'active',
+    })
+
+    const physio = await User.create({
+      fullName: 'Fisio Digest',
+      email: `digest-physio-${Date.now()}@test.local`,
+      password: 'Password123!',
+      role: 'physiotherapist',
+      crefito: 'CREFITO-DIG1',
+      companyId: company.id,
+      active: true,
+    })
+
+    const superadmin = await User.create({
+      fullName: 'Super Digest',
+      email: `digest-super-${Date.now()}@test.local`,
+      password: 'Password123!',
+      role: 'superadmin',
+      crefito: 'MASTER-DIG1',
+      active: true,
+    })
+
+    const patient = await Patient.create({
+      name: 'Carlos Agenda Hoje',
+      cpf: '333.444.555-66',
+      phone: '(67) 99999-3333',
+      birthdate: DateTime.fromISO('1990-01-15'),
+      gender: 'Masculino',
+      userId: physio.id,
+      companyId: company.id,
+    })
+
+    await Appointment.create({
+      patientId: patient.id,
+      userId: physio.id,
+      companyId: company.id,
+      date: DateTime.local(),
+      startTime: '09:30',
+      endTime: '10:30',
+      specialty: 'Atendimento Fisioterapêutico',
+      status: 'pendente',
+    })
+
+    // First call triggers daily digest
+    const res1 = await client.get('/api/v1/notifications?category=schedule').loginAs(physio)
+    res1.assertStatus(200)
+    const scheduleNotifs = (res1.body().data || []).filter((n: any) =>
+      String(n.title || '').includes('agendado para hoje')
+    )
+    assert.equal(scheduleNotifs.length, 1)
+    assert.include(scheduleNotifs[0].message, '09:30')
+    assert.include(scheduleNotifs[0].message, 'Carlos Agenda Hoje')
+    assert.equal(scheduleNotifs[0].link, '/atendimentos')
+
+    // Second call must stay deduplicated (still 1)
+    const res2 = await client.get('/api/v1/notifications?category=schedule').loginAs(physio)
+    res2.assertStatus(200)
+    const scheduleNotifs2 = (res2.body().data || []).filter((n: any) =>
+      String(n.title || '').includes('agendado para hoje')
+    )
+    assert.equal(scheduleNotifs2.length, 1)
+
+    // Superadmin never receives clinic agenda digest
+    const superRes = await client.get('/api/v1/notifications').loginAs(superadmin)
+    superRes.assertStatus(200)
+    const leaked = (superRes.body().data || []).find((n: any) =>
+      String(n.title || '').includes('agendado para hoje')
+    )
+    assert.isUndefined(leaked)
   })
 })

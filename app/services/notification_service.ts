@@ -35,6 +35,13 @@ const dailySyncCache = new Map<string, { todayBirthdayCount: number }>()
 
 export default class NotificationService {
   /**
+   * Clear in-memory daily sync cache (useful in automated tests).
+   */
+  static clearDailySyncCache() {
+    dailySyncCache.clear()
+  }
+
+  /**
    * Persist one or more notifications in a fail-safe manner.
    */
   static async createMany(items: CreateNotificationInput[]) {
@@ -516,6 +523,58 @@ export default class NotificationService {
       const isClinicAdmin = user.role === 'clinic_admin'
       const isPhysio = user.role === 'physiotherapist'
       const isSecretary = user.role === 'secretary'
+
+      // 0. Daily Agenda Digest for today's active sessions (clinic_admin, physiotherapist, secretary — NEVER superadmin)
+      if (!isSuper) {
+        const agendaQuery = Appointment.query()
+          .select('id', 'patient_id', 'start_time', 'status')
+          .where('date', todayStr)
+          .whereNotIn('status', [
+            'cancelado',
+            'desmarcado',
+            'ausente',
+            'finalizado',
+            'concluido',
+            'concluído',
+            'atendido',
+          ])
+          .orderBy('start_time', 'asc')
+          .preload('patient', (pq) => pq.select('id', 'name'))
+
+        if ((isClinicAdmin || isSecretary) && user.companyId) {
+          agendaQuery.where((q) => {
+            q.where('company_id', user.companyId!).orWhere('user_id', user.id)
+          })
+        } else {
+          agendaQuery.where('user_id', user.id)
+        }
+
+        const todayAppointments = await agendaQuery
+        const todayAgendaCount = todayAppointments.length
+
+        if (todayAgendaCount > 0) {
+          const firstApp = todayAppointments[0]
+          const firstTime = firstApp.startTime ? String(firstApp.startTime).slice(0, 5) : ''
+          const firstPatient = firstApp.patient?.name || 'Paciente'
+          const firstPreview = firstTime
+            ? `Primeiro às ${firstTime} (${firstPatient}).`
+            : `Primeiro atendimento: ${firstPatient}.`
+
+          alerts.push({
+            userId: user.id,
+            companyId: user.companyId ?? null,
+            category: 'schedule',
+            severity: 'info',
+            title:
+              todayAgendaCount === 1
+                ? '1 atendimento agendado para hoje'
+                : `${todayAgendaCount} atendimentos agendados para hoje`,
+            message: `${firstPreview} Acompanhe sua agenda do dia e confirme pelo WhatsApp.`,
+            link: '/atendimentos',
+            dedupeKey: `daily_today_agenda:${todayStr}:user:${user.id}`,
+          })
+        }
+      }
 
       // 1. Birthdays today (clinic_admin, physiotherapist, secretary — NEVER superadmin)
       if (!isSuper) {
