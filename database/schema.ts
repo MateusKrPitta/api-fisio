@@ -116,7 +116,7 @@ export class CompanySchema extends BaseModel {
   @column()
   declare maxSecretaries: number | null
   @column()
-  declare monthlyPrice: string | null
+  declare monthlyPrice: number | null
   @column()
   declare mpCustomerId: string | null
   @column()
@@ -210,7 +210,7 @@ export class FinancialRecordSchema extends BaseModel {
   static $columns = ['amount', 'appointmentId', 'category', 'companyId', 'createdAt', 'date', 'id', 'paidAt', 'patientId', 'paymentMethod', 'recipientUserId', 'referenceMonth', 'status', 'title', 'type', 'updatedAt', 'userId'] as const
   $columns = FinancialRecordSchema.$columns
   @column()
-  declare amount: string
+  declare amount: number
   @column()
   declare appointmentId: number | null
   @column()
@@ -264,6 +264,33 @@ export class FormTemplateSchema extends BaseModel {
   declare updatedAt: DateTime
   @column()
   declare userId: number | null
+}
+
+export class NotificationSchema extends BaseModel {
+  static $columns = ['category', 'companyId', 'createdAt', 'dedupeKey', 'id', 'link', 'message', 'readAt', 'severity', 'title', 'userId'] as const
+  $columns = NotificationSchema.$columns
+  @column()
+  declare category: string
+  @column()
+  declare companyId: number | null
+  @column.dateTime({ autoCreate: true })
+  declare createdAt: DateTime
+  @column()
+  declare dedupeKey: string | null
+  @column({ isPrimary: true })
+  declare id: number
+  @column()
+  declare link: string | null
+  @column()
+  declare message: string
+  @column.dateTime()
+  declare readAt: DateTime | null
+  @column()
+  declare severity: string
+  @column()
+  declare title: string
+  @column()
+  declare userId: number
 }
 
 export class PatientFormRecordSchema extends BaseModel {
@@ -331,11 +358,36 @@ export class PatientSchema extends BaseModel {
   @column()
   declare phone: string
   @column()
-  declare sessionRate: string | null
+  declare sessionRate: number | null
   @column()
   declare templateId: number | null
   @column.dateTime({ autoCreate: true, autoUpdate: true })
   declare updatedAt: DateTime | null
+  @column()
+  declare userId: number
+}
+
+export class PushSubscriptionSchema extends BaseModel {
+  static $columns = ['auth', 'companyId', 'createdAt', 'endpoint', 'id', 'lastUsedAt', 'p256Dh', 'updatedAt', 'userAgent', 'userId'] as const
+  $columns = PushSubscriptionSchema.$columns
+  @column()
+  declare auth: string
+  @column()
+  declare companyId: number | null
+  @column.dateTime({ autoCreate: true })
+  declare createdAt: DateTime
+  @column()
+  declare endpoint: string
+  @column({ isPrimary: true })
+  declare id: number
+  @column.dateTime()
+  declare lastUsedAt: DateTime | null
+  @column()
+  declare p256Dh: string
+  @column.dateTime({ autoCreate: true, autoUpdate: true })
+  declare updatedAt: DateTime | null
+  @column()
+  declare userAgent: string | null
   @column()
   declare userId: number
 }
@@ -413,7 +465,7 @@ export class SubscriptionInvoiceSchema extends BaseModel {
   static $columns = ['amount', 'companyId', 'createdAt', 'dueDate', 'id', 'mpPaymentId', 'mpPreferenceId', 'notes', 'paidAt', 'paymentMethod', 'pixQrCode', 'pixQrCodeBase64', 'status', 'ticketUrl', 'title', 'updatedAt'] as const
   $columns = SubscriptionInvoiceSchema.$columns
   @column()
-  declare amount: string
+  declare amount: number
   @column()
   declare companyId: number
   @column.dateTime({ autoCreate: true })
@@ -464,7 +516,7 @@ export class SystemSettingSchema extends BaseModel {
 }
 
 export class UserSchema extends BaseModel {
-  static $columns = ['active', 'avatarUrl', 'bankInfo', 'baseSalary', 'commissionPercentage', 'companyId', 'compensationType', 'cpfCnpj', 'createdAt', 'crefito', 'email', 'fullName', 'id', 'password', 'paymentDay', 'phone', 'pixKey', 'role', 'sessionRate', 'updatedAt'] as const
+  static $columns = ['active', 'avatarUrl', 'bankInfo', 'baseSalary', 'commissionPercentage', 'companyId', 'compensationType', 'cpfCnpj', 'createdAt', 'crefito', 'email', 'fullName', 'id', 'lastSeenReleaseVersion', 'onboardingCompletedAt', 'onboardingDismissed', 'password', 'paymentDay', 'phone', 'pixKey', 'role', 'sessionRate', 'updatedAt'] as const
   $columns = UserSchema.$columns
   @column()
   declare active: boolean
@@ -473,9 +525,9 @@ export class UserSchema extends BaseModel {
   @column()
   declare bankInfo: string | null
   @column()
-  declare baseSalary: string | null
+  declare baseSalary: number | null
   @column()
-  declare commissionPercentage: string | null
+  declare commissionPercentage: number | null
   @column()
   declare companyId: number | null
   @column()
@@ -492,6 +544,12 @@ export class UserSchema extends BaseModel {
   declare fullName: string
   @column({ isPrimary: true })
   declare id: number
+  @column()
+  declare lastSeenReleaseVersion: string | null
+  @column.dateTime()
+  declare onboardingCompletedAt: DateTime | null
+  @column()
+  declare onboardingDismissed: boolean
   @column({ serializeAs: null })
   declare password: string
   @column()
@@ -503,7 +561,7 @@ export class UserSchema extends BaseModel {
   @column()
   declare role: string
   @column()
-  declare sessionRate: string | null
+  declare sessionRate: number | null
   @column.dateTime({ autoCreate: true, autoUpdate: true })
   declare updatedAt: DateTime | null
 }

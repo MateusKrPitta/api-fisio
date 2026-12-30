@@ -2,6 +2,10 @@ import type { HttpContext } from '@adonisjs/core/http'
 import FormTemplate from '#models/form_template'
 import CustomModule from '#models/custom_module'
 import PatientFormRecord from '#models/patient_form_record'
+import {
+  createFormTemplateValidator,
+  updateFormTemplateValidator,
+} from '#validators/form_template'
 
 export default class FormTemplatesController {
   /**
@@ -9,16 +13,17 @@ export default class FormTemplatesController {
    */
   async index({ auth, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
-    const page = request.input('page', 1)
-    const limit = request.input('limit', 10)
-    const search = request.input('search', '')
+    const page = Math.max(Number(request.input('page', 1)) || 1, 1)
+    const limit = Math.min(Math.max(Number(request.input('limit', 10)) || 10, 1), 100)
+    const search = String(request.input('search', '')).trim()
 
     const query = FormTemplate.query()
+      .select('id', 'title', 'description', 'module_ids')
       .where('user_id', user.id)
       .where('is_active', true)
 
     if (search) {
-      query.where('title', 'ilike', `%${search}%`)
+      query.whereILike('title', `%${search}%`)
     }
 
     const paginated = await query
@@ -51,6 +56,7 @@ export default class FormTemplatesController {
   async show({ auth, params, response }: HttpContext) {
     const user = auth.getUserOrFail()
     const template = await FormTemplate.query()
+      .select('id', 'title', 'description', 'module_ids')
       .where('id', params.id)
       .where('user_id', user.id)
       .first()
@@ -59,17 +65,26 @@ export default class FormTemplatesController {
       return response.notFound({ error: 'Ficha Técnica não encontrada.' })
     }
 
-    const moduleIds: number[] = template.moduleIds
-      ? typeof template.moduleIds === 'string'
-        ? JSON.parse(template.moduleIds)
-        : template.moduleIds
-      : []
+    let moduleIds: number[] = []
+    if (template.moduleIds) {
+      try {
+        const parsed = typeof template.moduleIds === 'string' ? JSON.parse(template.moduleIds) : template.moduleIds
+        if (Array.isArray(parsed)) moduleIds = parsed
+      } catch {
+        moduleIds = []
+      }
+    }
 
     const modules = moduleIds.length > 0
       ? await CustomModule.query()
+          .select('id', 'name', 'description', 'category')
           .whereIn('id', moduleIds)
           .where('user_id', user.id)
-          .preload('fields', (q) => q.orderBy('sort_order', 'asc'))
+          .preload('fields', (q) =>
+            q
+              .select('id', 'module_id', 'label', 'field_type', 'options', 'unit', 'help_text', 'group', 'is_required', 'sort_order')
+              .orderBy('sort_order', 'asc')
+          )
       : []
 
     return response.ok({
@@ -83,11 +98,9 @@ export default class FormTemplatesController {
    */
   async store({ auth, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
-    const { title, description, moduleIds } = request.only(['title', 'description', 'moduleIds'])
-
-    if (!title) {
-      return response.badRequest({ error: 'O título da Ficha Técnica é obrigatório.' })
-    }
+    const { title, description, moduleIds } = await request.validateUsing(
+      createFormTemplateValidator
+    )
 
     const parsedIds: number[] = Array.isArray(moduleIds)
       ? moduleIds.map(Number).filter((n) => !isNaN(n))
@@ -126,12 +139,9 @@ export default class FormTemplatesController {
       return response.notFound({ error: 'Ficha Técnica não encontrada.' })
     }
 
-    const { title, description, moduleIds, isActive } = request.only([
-      'title',
-      'description',
-      'moduleIds',
-      'isActive',
-    ])
+    const { title, description, moduleIds, isActive } = await request.validateUsing(
+      updateFormTemplateValidator
+    )
 
     if (title) template.title = title
     if (description !== undefined) template.description = description

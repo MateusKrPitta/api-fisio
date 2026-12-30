@@ -4,10 +4,11 @@ import Patient from '#models/patient'
 import { DateTime } from 'luxon'
 import crypto from 'node:crypto'
 import AuditService from '#services/audit_service'
+import NotificationService from '#services/notification_service'
 
 export default class SatisfactionSurveysController {
   private async getPatientScoped(patientId: number | string, user: any) {
-    const query = Patient.query().where('id', patientId)
+    const query = Patient.query().select('id', 'company_id').where('id', patientId)
     if (user.role === 'superadmin') {
       return await query.first()
     }
@@ -32,8 +33,19 @@ export default class SatisfactionSurveysController {
     }
 
     const surveys = await SatisfactionSurvey.query()
-      .where('patient_id', params.patientId)
-      .preload('user', (u) => u.select('id', 'full_name', 'email', 'crefito'))
+      .select(
+        'id',
+        'token',
+        'status',
+        'nps_score',
+        'therapist_rating',
+        'recovery_rating',
+        'structure_rating',
+        'feedback',
+        'answered_at',
+        'created_at'
+      )
+      .where('patient_id', patient.id)
       .orderBy('created_at', 'desc')
 
     return response.ok(surveys)
@@ -138,7 +150,10 @@ export default class SatisfactionSurveysController {
       return response.badRequest({ error: 'Token inválido.' })
     }
 
-    const survey = await SatisfactionSurvey.query().where('token', token).first()
+    const survey = await SatisfactionSurvey.query()
+      .where('token', token)
+      .preload('patient', (pQuery) => pQuery.select('id', 'name', 'company_id'))
+      .first()
     if (!survey) {
       return response.notFound({ error: 'Pesquisa não encontrada ou expirada.' })
     }
@@ -168,6 +183,14 @@ export default class SatisfactionSurveysController {
     survey.answeredAt = DateTime.now()
 
     await survey.save()
+
+    await NotificationService.notifySatisfactionAnswered({
+      companyId: survey.companyId || survey.patient?.companyId || null,
+      therapistUserId: survey.userId,
+      patientName: survey.patient?.name || 'Paciente',
+      npsScore: survey.npsScore,
+      surveyId: survey.id,
+    })
 
     return response.ok({
       success: true,

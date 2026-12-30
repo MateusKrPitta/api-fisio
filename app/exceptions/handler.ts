@@ -1,4 +1,5 @@
 import app from '@adonisjs/core/services/app'
+import logger from '@adonisjs/core/services/logger'
 import { type HttpContext, ExceptionHandler } from '@adonisjs/core/http'
 
 export default class HttpExceptionHandler extends ExceptionHandler {
@@ -16,14 +17,18 @@ export default class HttpExceptionHandler extends ExceptionHandler {
     const err = error as any
 
     if (err?.code === 'E_INVALID_CREDENTIALS') {
+      const msg = 'E-mail ou senha incorretos. Por favor, verifique os dados informados.'
       return ctx.response.status(400).json({
-        message: 'E-mail ou senha incorretos. Por favor, verifique os dados informados.',
+        error: msg,
+        message: msg,
       })
     }
 
     if (err?.code === 'E_UNAUTHORIZED_ACCESS') {
+      const msg = 'Acesso não autorizado. Sua sessão pode ter expirado.'
       return ctx.response.status(401).json({
-        message: 'Acesso não autorizado. Sua sessão pode ter expirado.',
+        error: msg,
+        message: msg,
       })
     }
 
@@ -32,9 +37,10 @@ export default class HttpExceptionHandler extends ExceptionHandler {
       err?.name === 'ModelNotFoundException' ||
       err?.name === 'RowNotFoundException'
     ) {
+      const msg = 'O registro solicitado não foi encontrado no sistema.'
       return ctx.response.status(404).json({
-        error: 'O registro solicitado não foi encontrado no sistema.',
-        message: 'O registro solicitado não foi encontrado no sistema.',
+        error: msg,
+        message: msg,
       })
     }
 
@@ -48,7 +54,7 @@ export default class HttpExceptionHandler extends ExceptionHandler {
     }
 
     if (err?.message && !app.inProduction) {
-      console.error('[Unhandled Exception]:', err)
+      logger.error({ err }, 'Unhandled exception')
       return ctx.response.status(err?.status || 500).json({
         error: err.message,
         message: err.message,

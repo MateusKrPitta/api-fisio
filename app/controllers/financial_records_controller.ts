@@ -1,11 +1,18 @@
 import type { HttpContext } from '@adonisjs/core/http'
+import logger from '@adonisjs/core/services/logger'
 import FinancialRecord from '#models/financial_record'
+import {
+  createFinancialRecordValidator,
+  updateFinancialRecordValidator,
+} from '#validators/financial_record'
 import Appointment from '#models/appointment'
 import Patient from '#models/patient'
 import User from '#models/user'
 import Company from '#models/company'
 import { DateTime } from 'luxon'
 import FinancialRecordPolicy from '#policies/financial_record_policy'
+import AuditService from '#services/audit_service'
+import NotificationService from '#services/notification_service'
 
 export default class FinancialRecordsController {
   /**
@@ -18,7 +25,7 @@ export default class FinancialRecordsController {
     if (!user.companyId) {
       return { allowed: false, plan: 'bronze' }
     }
-    const company = await Company.find(user.companyId)
+    const company = await Company.query().where('id', user.companyId).select('id', 'plan').first()
     if (!company) {
       return { allowed: false, plan: 'bronze' }
     }
@@ -115,21 +122,34 @@ export default class FinancialRecordsController {
       query.where('recipient_user_id', recipientUserId)
     }
 
+    // Filter by professional / employee (single or multiple IDs)
+    const rawUserId = request.input('userId') || request.input('user_id')
+    if (rawUserId) {
+      const userIds = (Array.isArray(rawUserId) ? rawUserId : [rawUserId])
+        .map((id) => Number(id))
+        .filter((id) => Number.isInteger(id) && id > 0)
+      if (userIds.length > 0) {
+        query.where((q: any) => {
+          q.whereIn('user_id', userIds).orWhereIn('recipient_user_id', userIds)
+        })
+      }
+    }
+
     // Filter by reference month
     if (referenceMonth) {
       query.where('reference_month', referenceMonth)
     }
 
-    // Filter by search term
+    // Filter by search term (SQLite + PostgreSQL compatible via whereILike)
     if (search && search.trim()) {
-      const term = `%${search.trim().toLowerCase()}%`
+      const term = `%${search.trim()}%`
       query.where((q: any) => {
-        q.whereRaw('LOWER(title) LIKE ?', [term])
+        q.whereILike('title', term)
           .orWhereHas('patient', (pQuery: any) => {
-            pQuery.whereRaw('LOWER(name) LIKE ?', [term])
+            pQuery.whereILike('name', term)
           })
           .orWhereHas('recipientUser', (uQuery: any) => {
-            uQuery.whereRaw('LOWER(full_name) LIKE ?', [term])
+            uQuery.whereILike('full_name', term)
           })
       })
     }
@@ -144,8 +164,9 @@ export default class FinancialRecordsController {
     // Auto-sincronizar atendimentos existentes em micro-lotes para não onerar o banco
     try {
       const unlinkedQuery = Appointment.query()
+        .select('id', 'user_id', 'patient_id', 'status', 'date')
         .whereDoesntHave('financialRecord', () => {})
-        .preload('patient')
+        .preload('patient', (pQuery) => pQuery.select('id', 'name', 'session_rate'))
         .limit(20)
       this.applyScope(unlinkedQuery, user)
       const unlinkedAppointments = await unlinkedQuery
@@ -186,7 +207,7 @@ export default class FinancialRecordsController {
         }
       }
     } catch (e) {
-      console.error('Erro na auto-sincronização financeira:', e)
+      logger.error({ err: e }, 'Erro na auto-sincronização financeira')
     }
 
     // 1. Calculate Summary aggregates on a clean query without preloads
@@ -229,58 +250,45 @@ export default class FinancialRecordsController {
       }
     }
 
-    // Category breakdown
-    const categoryQuery = FinancialRecord.query().where('type', 'despesa')
-    this.applyScope(categoryQuery, user)
-    this.applyFilters(categoryQuery, request)
-    const categoryData = await categoryQuery
-      .select('category')
-      .sum('amount as total')
-      .count('* as count')
-      .groupBy('category')
-
-    const expensesByCategory: Record<string, number> = {}
-    for (const catRow of categoryData) {
-      const catKey = (catRow as any).category || 'outros'
-      const catTotal = Number((catRow as any).$extras?.total ?? (catRow as any).total ?? 0)
-      expensesByCategory[catKey] = (expensesByCategory[catKey] || 0) + catTotal
-    }
-
-    // 2. Fetch paginated records with preloaded relations
-    const query = FinancialRecord.query()
-    this.applyScope(query, user)
-    this.applyFilters(query, request)
-
-    query
-      .preload('patient', (pQuery) => pQuery.select('id', 'name', 'cpf', 'phone', 'session_rate'))
-      .preload('recipientUser', (uQuery) =>
-        uQuery.select('id', 'full_name', 'email', 'role', 'pix_key', 'compensation_type')
-      )
-      .preload('appointment', (aQuery) =>
-        aQuery.select(
-          'id',
-          'user_id',
-          'patient_id',
-          'specialty',
-          'date',
-          'start_time',
-          'end_time',
-          'status',
-          'notes'
-        )
-      )
-
+    // 2. Fetch paginated records with only essential fields for the financial table
     const page = Math.max(1, Number(request.input('page', 1)) || 1)
     const rawLimit = Number(request.input('limit', 10)) || 10
     const limit = Math.min(Math.max(1, rawLimit), 100)
 
+    const buildPaginatedQuery = () => {
+      const q = FinancialRecord.query()
+      this.applyScope(q, user)
+      this.applyFilters(q, request)
+      return q
+        .select(
+          'id',
+          'patient_id',
+          'recipient_user_id',
+          'category',
+          'title',
+          'amount',
+          'type',
+          'status',
+          'payment_method',
+          'date'
+        )
+        .preload('patient', (pQuery) => pQuery.select('id', 'name'))
+        .preload('recipientUser', (uQuery) => uQuery.select('id', 'full_name'))
+        .orderBy('date', 'desc')
+        .orderBy('id', 'desc')
+    }
 
-    const paginatedRecordsData = await query
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
-      .paginate(page, limit)
+    let paginatedRecordsData = await buildPaginatedQuery().paginate(page, limit)
+
+    const total = Number(paginatedRecordsData.total || 0)
+    const lastPage = Math.max(1, Math.ceil(total / limit))
+
+    if (total > 0 && page > lastPage) {
+      paginatedRecordsData = await buildPaginatedQuery().paginate(lastPage, limit)
+    }
+
     const paginatedRecords = paginatedRecordsData.all()
-    const total = paginatedRecordsData.total
+    const currentPage = Math.min(page, lastPage)
 
     const { plan, allowed: planAllowsExpenses } = await this.checkPlanAllowance(user)
 
@@ -295,11 +303,17 @@ export default class FinancialRecordsController {
         totalDespesasPendentes,
         saldoLiquido: totalBaixado - totalDespesas,
         sessoesBaixadasCount,
-        totalRecordsCount: Number(total),
-        expensesByCategory,
+        totalRecordsCount: total,
       },
       records: paginatedRecords,
-      meta: paginatedRecordsData.getMeta(),
+      meta: {
+        total,
+        perPage: limit,
+        currentPage,
+        lastPage,
+        firstPage: 1,
+        hasMorePages: currentPage < lastPage,
+      },
     }
   }
 
@@ -308,6 +322,10 @@ export default class FinancialRecordsController {
    */
   async store({ auth, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
+
+    if (user.role !== 'superadmin' && user.role !== 'clinic_admin') {
+      return response.forbidden({ error: 'Apenas administradores podem lançar movimentações financeiras.' })
+    }
 
     const {
       patientId,
@@ -321,27 +339,7 @@ export default class FinancialRecordsController {
       status,
       paymentMethod,
       date,
-    } = request.only([
-      'patientId',
-      'appointmentId',
-      'recipientUserId',
-      'category',
-      'referenceMonth',
-      'title',
-      'amount',
-      'type',
-      'status',
-      'paymentMethod',
-      'date',
-    ])
-
-    if (user.role !== 'superadmin' && user.role !== 'clinic_admin') {
-      return response.forbidden({ error: 'Apenas administradores podem lançar movimentações financeiras.' })
-    }
-
-    if (!title || amount === undefined || !date) {
-      return response.badRequest({ error: 'Título, valor e data são obrigatórios.' })
-    }
+    } = await request.validateUsing(createFinancialRecordValidator)
 
     const numericAmount = Number(amount)
     if (!Number.isFinite(numericAmount) || numericAmount < 0) {
@@ -459,17 +457,7 @@ export default class FinancialRecordsController {
       status,
       paymentMethod,
       date,
-    } = request.only([
-      'title',
-      'amount',
-      'type',
-      'category',
-      'recipientUserId',
-      'referenceMonth',
-      'status',
-      'paymentMethod',
-      'date',
-    ])
+    } = await request.validateUsing(updateFinancialRecordValidator)
 
     if (type === 'despesa' || record.type === 'despesa') {
       const { allowed, plan } = await this.checkPlanAllowance(user)
@@ -503,6 +491,9 @@ export default class FinancialRecordsController {
     if (paymentMethod) record.paymentMethod = paymentMethod
     if (date) record.date = typeof date === 'string' ? DateTime.fromISO(date) : date
 
+    const previousStatus = record.status
+    const previousPaidAt = record.paidAt ? record.paidAt.toISO() : null
+
     if (status && status !== record.status) {
       record.status = status
       if (status === 'baixado') {
@@ -513,6 +504,44 @@ export default class FinancialRecordsController {
     }
 
     await record.save()
+
+    if (status && status !== previousStatus) {
+      const isReversal = previousStatus === 'baixado' && record.status === 'pendente'
+      if (isReversal) {
+        logger.info(
+          { recordId: record.id, userId: user.id, companyId: record.companyId, amount: record.amount },
+          'Baixa financeira estornada para pendente'
+        )
+        await NotificationService.notifyFinancialReversal({
+          companyId: record.companyId || user.companyId || null,
+          actorName: user.fullName || user.email || 'Administrador',
+          recordId: record.id,
+          title: record.title,
+          amount: Number(record.amount || 0),
+        })
+      }
+
+      await AuditService.log({
+        userId: user.id,
+        companyId: record.companyId || user.companyId || null,
+        action: 'UPDATE',
+        tableName: 'financial_records',
+        recordId: record.id,
+        oldData: {
+          status: previousStatus,
+          paidAt: previousPaidAt,
+          amount: record.amount,
+          title: record.title,
+        },
+        newData: {
+          status: record.status,
+          paidAt: record.paidAt ? record.paidAt.toISO() : null,
+          amount: record.amount,
+          title: record.title,
+          event: isReversal ? 'REVERSAL' : 'STATUS_CHANGE',
+        },
+      })
+    }
 
     if (record.patientId) {
       await record.load('patient', (pQuery) =>
@@ -561,7 +590,25 @@ export default class FinancialRecordsController {
 
     await bouncer.with(FinancialRecordPolicy).authorize('delete', record)
 
+    const deletedSnapshot = {
+      title: record.title,
+      amount: record.amount,
+      type: record.type,
+      status: record.status,
+      paidAt: record.paidAt ? record.paidAt.toISO() : null,
+    }
+
     await record.delete()
+
+    await AuditService.log({
+      userId: user.id,
+      companyId: record.companyId || user.companyId || null,
+      action: 'DELETE',
+      tableName: 'financial_records',
+      recordId: record.id,
+      oldData: deletedSnapshot,
+    })
+
     return response.ok({ message: 'Registro financeiro excluído com sucesso.' })
   }
 
@@ -590,8 +637,21 @@ export default class FinancialRecordsController {
     const startOfMonth = DateTime.fromObject({ year, month, day: 1 }).startOf('month').toISODate()!
     const endOfMonth = DateTime.fromObject({ year, month, day: 1 }).endOf('month').toISODate()!
 
-    // Fetch team members
-    const teamQuery = User.query().where('active', true).orderBy('fullName', 'asc')
+    // Fetch team members (only payroll-relevant columns, omitting password & base64 avatar_url)
+    const teamQuery = User.query()
+      .select(
+        'id',
+        'full_name',
+        'role',
+        'pix_key',
+        'payment_day',
+        'compensation_type',
+        'base_salary',
+        'session_rate',
+        'commission_percentage'
+      )
+      .where('active', true)
+      .orderBy('fullName', 'asc')
     if (user.role === 'superadmin') {
       const qCompanyId = request.input('companyId')
       if (qCompanyId) teamQuery.where('companyId', Number(qCompanyId))
@@ -601,27 +661,31 @@ export default class FinancialRecordsController {
       teamQuery.where('id', user.id)
     }
 
-    const team = await teamQuery
-
-    // Fetch attended appointments in the month
+    // Fetch attended appointments in the month (only id, user_id, patient_id + session_rate — never notes/images)
     const appointmentsQuery = Appointment.query()
+      .select('id', 'user_id', 'patient_id')
       .whereBetween('date', [startOfMonth, endOfMonth])
       .whereIn('status', ['finalizado', 'confirmado'])
-      .preload('patient')
+      .preload('patient', (pQuery) => pQuery.select('id', 'session_rate'))
 
     if (user.companyId) {
       appointmentsQuery.where('companyId', user.companyId)
     }
-    const appointments = await appointmentsQuery
 
     // Fetch existing payroll financial records for this month
     const existingRecordsQuery = FinancialRecord.query()
+      .select('id', 'recipient_user_id', 'status')
       .where('type', 'despesa')
       .where('category', 'salario')
       .where('reference_month', refMonth)
 
     this.applyScope(existingRecordsQuery, user)
-    const existingRecords = await existingRecordsQuery
+
+    const [team, appointments, existingRecords] = await Promise.all([
+      teamQuery,
+      appointmentsQuery,
+      existingRecordsQuery,
+    ])
 
     const payrollItems = []
     let totalPayrollAmount = 0
@@ -680,15 +744,10 @@ export default class FinancialRecordsController {
       payrollItems.push({
         userId: member.id,
         fullName: member.fullName,
-        email: member.email,
         role: member.role,
-        avatarUrl: member.avatarUrl,
-        crefito: member.crefito,
         pixKey: member.pixKey,
-        bankInfo: member.bankInfo,
         paymentDay: member.paymentDay,
         compensationType: compType,
-        baseSalary,
         sessionRate,
         commissionPercentage: commissionPct,
         sessionCount,

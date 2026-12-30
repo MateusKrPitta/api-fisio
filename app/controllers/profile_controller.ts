@@ -6,7 +6,10 @@ export default class ProfileController {
     const user = auth.getUserOrFail()
     let company: Company | null = null
     if (user.companyId) {
-      company = await Company.find(user.companyId)
+      company = await Company.query()
+        .select('id', 'name', 'logo_url', 'status', 'plan', 'subscription_status', 'due_day', 'monthly_price')
+        .where('id', user.companyId)
+        .first()
     }
 
     return response.json({
@@ -16,29 +19,17 @@ export default class ProfileController {
       email: user.email,
       role: user.role,
       companyId: user.companyId,
-      cpfCnpj: user.cpfCnpj,
-      phone: user.phone,
       avatarUrl: user.avatarUrl,
-      active: user.active,
-      onboardingDismissed: Boolean(user.onboardingDismissed),
-      onboardingCompletedAt: user.onboardingCompletedAt,
-      createdAt: user.createdAt,
-      updatedAt: user.updatedAt,
-      initials: user.initials,
       company: company
         ? {
             id: company.id,
             name: company.name,
-            cnpj: company.cnpj,
-            crefito: company.crefito,
-            email: company.email,
-            phone: company.phone,
-            address: company.address,
             logoUrl: company.logoUrl,
             status: company.status,
             plan: company.plan || 'bronze',
-            maxPhysios: company.maxPhysios,
-            maxSecretaries: company.maxSecretaries,
+            subscriptionStatus: company.subscriptionStatus || 'trial',
+            dueDay: company.dueDay || 10,
+            monthlyPrice: company.monthlyPrice ? Number(company.monthlyPrice) : 99.0,
           }
         : null,
     })

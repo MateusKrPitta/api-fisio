@@ -1,4 +1,5 @@
 import type { HttpContext } from '@adonisjs/core/http'
+import logger from '@adonisjs/core/services/logger'
 import Patient from '#models/patient'
 import SavedClinicalReport from '#models/saved_clinical_report'
 
@@ -7,7 +8,7 @@ export default class AiReportsController {
     if (user.role === 'secretary') {
       return null
     }
-    const query = Patient.query().where('id', patientId)
+    const query = Patient.query().select('id', 'name').where('id', patientId)
     if (user.role === 'superadmin') {
       return await query.first()
     }
@@ -212,7 +213,7 @@ export default class AiReportsController {
           }
         }
       } catch (err) {
-        console.error('Erro na chamada Gemini AI:', err)
+        logger.error({ err }, 'Erro na chamada Gemini AI')
       }
     }
 
@@ -426,7 +427,7 @@ ${compactSessionLines}`
           }
         }
       } catch (err) {
-        console.error('Erro na chamada Gemini AI para relatório de evolução:', err)
+        logger.error({ err }, 'Erro na chamada Gemini AI para relatório de evolução')
       }
     }
 
@@ -489,6 +490,7 @@ ${compactSessionLines}`
     }
 
     const reports = await SavedClinicalReport.query()
+      .select('id', 'scale_key', 'tone', 'report_text', 'updated_at')
       .where('patient_id', patient.id)
       .orderBy('updated_at', 'desc')
 

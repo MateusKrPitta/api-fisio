@@ -1,4 +1,5 @@
 import type { HttpContext } from '@adonisjs/core/http'
+import logger from '@adonisjs/core/services/logger'
 import SubscriptionInvoice from '#models/subscription_invoice'
 import Company from '#models/company'
 import { DateTime } from 'luxon'
@@ -14,9 +15,12 @@ export default class SubscriptionInvoicesController {
       return response.status(403).json({ error: 'Acesso restrito ao Administrador Geral.' })
     }
 
-    const companies = await Company.all()
-    const invoices = await SubscriptionInvoice.query().preload('company')
+    const [companies, invoices] = await Promise.all([
+      Company.query().select('status', 'subscription_status', 'monthly_price'),
+      SubscriptionInvoice.query().select('status', 'amount', 'due_date', 'paid_at'),
+    ])
 
+    const now = DateTime.now()
     const totalCompanies = companies.length
     const activeCompanies = companies.filter((c) => c.subscriptionStatus === 'active' || c.status === 'active').length
     const trialCompanies = companies.filter((c) => c.subscriptionStatus === 'trial').length
@@ -29,14 +33,12 @@ export default class SubscriptionInvoicesController {
       .reduce((acc, c) => acc + Number(c.monthlyPrice || 99.0), 0)
 
     const pendingInvoices = invoices.filter((i) => i.status === 'pending')
-    const overdueInvoices = invoices.filter((i) => i.status === 'overdue' || (i.status === 'pending' && i.dueDate < DateTime.now()))
+    const overdueInvoices = invoices.filter((i) => i.status === 'overdue' || (i.status === 'pending' && i.dueDate < now))
     const paidInvoices = invoices.filter((i) => i.status === 'paid')
 
     const totalPaidThisMonth = paidInvoices
-      .filter((i) => i.paidAt && i.paidAt.month === DateTime.now().month && i.paidAt.year === DateTime.now().year)
+      .filter((i) => i.paidAt && i.paidAt.month === now.month && i.paidAt.year === now.year)
       .reduce((acc, i) => acc + Number(i.amount), 0)
-
-    const isMpConfigured = await MercadoPagoService.isConfigured()
 
     return {
       totalCompanies,
@@ -49,7 +51,6 @@ export default class SubscriptionInvoicesController {
       pendingCount: pendingInvoices.length,
       overdueCount: overdueInvoices.length,
       paidCount: paidInvoices.length,
-      isMpConfigured,
     }
   }
 
@@ -70,7 +71,14 @@ export default class SubscriptionInvoicesController {
     const companyId = request.input('companyId')
     const search = request.input('search')
 
-    const query = SubscriptionInvoice.query().preload('company').orderBy('dueDate', 'desc')
+    const query = SubscriptionInvoice.query()
+      .select('id', 'company_id', 'title', 'amount', 'due_date', 'paid_at', 'status', 'payment_method')
+      .orderBy('dueDate', 'desc')
+
+    // Only superadmin list renders company info (omit base64 logo_url & unused columns)
+    if (isSuper) {
+      query.preload('company', (cQuery) => cQuery.select('id', 'name', 'cnpj', 'email'))
+    }
 
     // Non-superadmins only see their company's invoices
     if (!isSuper) {
@@ -139,7 +147,7 @@ export default class SubscriptionInvoicesController {
           await MercadoPagoService.createPixPayment(invoice, company)
         }
       } catch (err: any) {
-        console.error('Erro ao gerar PIX inicial via Mercado Pago:', err.message)
+        logger.error({ err }, 'Erro ao gerar PIX inicial via Mercado Pago')
       }
     }
 
@@ -150,7 +158,7 @@ export default class SubscriptionInvoicesController {
   /**
    * Generate or retrieve dynamic PIX for an invoice
    */
-  public async generatePix({ auth, params, response }: HttpContext) {
+  public async generatePix({ auth, params, request, response }: HttpContext) {
     try {
       const user = auth.user!
       const invoice = await SubscriptionInvoice.query()
@@ -179,6 +187,21 @@ export default class SubscriptionInvoicesController {
         })
       }
 
+      const forceRefresh = Boolean(request.input('force'))
+      if (!forceRefresh && invoice.pixQrCode && invoice.pixQrCodeBase64) {
+        return response.status(200).json({
+          success: true,
+          invoice,
+          pixData: {
+            pixQrCode: invoice.pixQrCode,
+            pixQrCodeBase64: invoice.pixQrCodeBase64,
+            qrCode: invoice.pixQrCode,
+            qrCodeBase64: invoice.pixQrCodeBase64,
+            ticketUrl: invoice.ticketUrl || null,
+          },
+        })
+      }
+
       const pixData = await MercadoPagoService.createPixPayment(invoice, invoice.company)
       return response.status(200).json({
         success: true,
@@ -186,7 +209,7 @@ export default class SubscriptionInvoicesController {
         pixData,
       })
     } catch (err: any) {
-      console.error('[SubscriptionInvoicesController.generatePix Error]:', err)
+      logger.error({ err }, '[SubscriptionInvoicesController.generatePix Error]')
       return response.status(400).json({
         error: err.message || 'Falha ao gerar cobrança PIX com o Mercado Pago.',
         message: err.message || 'Falha ao gerar cobrança PIX com o Mercado Pago.',
@@ -239,7 +262,7 @@ export default class SubscriptionInvoicesController {
         sandboxInitPoint: preference.sandboxInitPoint,
       })
     } catch (err: any) {
-      console.error('[SubscriptionInvoicesController.generateCheckout Error]:', err)
+      logger.error({ err }, '[SubscriptionInvoicesController.generateCheckout Error]')
       return response.status(400).json({
         error: err.message || 'Falha ao gerar link de pagamento.',
         message: err.message || 'Falha ao gerar link de pagamento.',
@@ -358,7 +381,7 @@ export default class SubscriptionInvoicesController {
           await invoice.refresh()
         }
       } catch (err: any) {
-        console.error('Erro ao regerar PIX após alteração de valor:', err.message)
+        logger.error({ err }, 'Erro ao regerar PIX após alteração de valor')
       }
     }
 

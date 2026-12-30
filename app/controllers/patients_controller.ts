@@ -7,6 +7,7 @@ import { createPatientValidator, updatePatientValidator } from '#validators/pati
 import { DateTime } from 'luxon'
 import PatientPolicy from '#policies/patient_policy'
 import AuditService from '#services/audit_service'
+import db from '@adonisjs/lucid/services/db'
 
 function checkTimeOverlap(startA: string, endA: string, startB: string, endB: string): boolean {
   const eA = endA && endA > startA ? endA : startA
@@ -43,7 +44,7 @@ export default class PatientsController {
     const limit = Math.min(Math.max(1, rawLimit), 100) // Teto de segurança para não pesar a memória
 
     const query = Patient.query()
-      .select('id', 'name', 'cpf', 'phone', 'email', 'template_id', 'session_rate', 'user_id', 'company_id', 'created_at')
+      .select('id', 'name', 'cpf', 'phone', 'email', 'template_id', 'session_rate', 'user_id', 'created_at')
       .preload('template', (tQuery) => tQuery.select('id', 'title'))
       .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'email', 'crefito'))
 
@@ -51,7 +52,7 @@ export default class PatientsController {
 
     if (search) {
       query.where((q) => {
-        q.whereRaw('name ILIKE ?', [`%${search}%`])
+        q.whereILike('name', `%${search}%`)
           .orWhere('cpf', 'LIKE', `%${search}%`)
       })
     }
@@ -67,7 +68,7 @@ export default class PatientsController {
 
     const query = Patient.query()
       .where('id', params.id)
-      .preload('template')
+      .preload('template', (tQuery) => tQuery.select('id', 'title'))
       .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'email', 'crefito'))
       .preload('appointments', (aQuery) =>
         aQuery.orderBy('date', 'asc').orderBy('start_time', 'asc').limit(100)
@@ -103,7 +104,10 @@ export default class PatientsController {
     const limit = Number(request.input('limit', 5)) || 5
     const status = String(request.input('status', 'all')).toLowerCase() // 'all' | 'pending' | 'completed'
 
-    const patientQuery = Patient.query().where('id', patientId).preload('user', (uQuery) => uQuery.select('id', 'full_name', 'email', 'crefito'))
+    const patientQuery = Patient.query()
+      .select('id', 'name', 'phone', 'cpf', 'user_id')
+      .where('id', patientId)
+      .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'crefito'))
     this.applyScope(patientQuery, user)
     const patient = await patientQuery.first()
 
@@ -139,10 +143,12 @@ export default class PatientsController {
     const completedCount = Number(completedCountResult[0]?.$extras?.total || 0)
     const pendingCount = Math.max(0, totalCount - completedCount)
 
-    // Query for paginated list
+    // Query for paginated list (omit heavy base64 images — frontend loads them on demand via GET /appointments/:id)
     const query = Appointment.query()
+      .select('id', 'patient_id', 'user_id', 'date', 'start_time', 'end_time', 'specialty', 'status', 'notes')
+      .select(db.raw(`CASE WHEN images IS NOT NULL AND images != '[]' AND trim(images) != '' THEN 1 ELSE 0 END as has_images`))
       .where('patient_id', patientId)
-      .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'email', 'crefito'))
+      .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'crefito'))
       .orderBy('date', 'asc')
       .orderBy('start_time', 'asc')
 
@@ -154,9 +160,8 @@ export default class PatientsController {
 
     const paginated = await query.paginate(page, limit)
 
-    const isEvolutionCheck = (notes?: string | null, images?: any) => {
-      if (Array.isArray(images) && images.length > 0) return true
-      if (typeof images === 'string' && images !== '[]' && images.trim() !== '') return true
+    const isEvolutionCheck = (notes?: string | null, hasImages?: boolean) => {
+      if (hasImages) return true
       if (!notes || typeof notes !== 'string' || notes.trim() === '') return false
       const clean = notes.trim()
       if (clean.startsWith('Sessão ') && (clean.includes('Recorrente') || clean.includes('Inicial') || clean.includes('Mensal') || clean.length < 40)) {
@@ -181,7 +186,8 @@ export default class PatientsController {
         pending: pendingCount,
       },
       data: paginated.all().map((a) => {
-        const hasEvol = isEvolutionCheck(a.notes, a.images)
+        const hasImages = Boolean(a.$extras?.has_images)
+        const hasEvol = isEvolutionCheck(a.notes, hasImages)
         return {
           id: a.id,
           patientId: a.patientId,
@@ -191,7 +197,8 @@ export default class PatientsController {
           specialty: a.specialty,
           status: a.status,
           notes: a.notes,
-          images: a.images || [],
+          images: [],
+          hasImages,
           hasEvolution: hasEvol,
           has_evolution: hasEvol,
           professionalName: a.user?.fullName || null,
@@ -571,7 +578,9 @@ export default class PatientsController {
    */
   async birthdays({ auth }: HttpContext) {
     const user = auth.getUserOrFail()
-    const query = Patient.query().preload('template')
+    const query = Patient.query()
+      .select('id', 'name', 'birthdate', 'phone')
+      .whereNotNull('birthdate')
     this.applyScope(query, user)
     const patients = await query
 
@@ -596,7 +605,10 @@ export default class PatientsController {
       }
 
       const pData = {
-        ...patient.toJSON(),
+        id: patient.id,
+        name: patient.name,
+        birthdate: bdate.toISODate(),
+        phone: patient.phone,
         isToday,
         isThisMonth,
         ageToComplete,

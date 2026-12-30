@@ -30,13 +30,9 @@ export default class CompaniesController {
         'trial_ends_at',
         'due_day',
         'monthly_price',
-        'next_billing_date',
-        'last_payment_date',
-        'created_at',
-        'updated_at'
+        'last_payment_date'
       )
       .withCount('users', (q) => q.as('users_count'))
-      .withCount('patients', (q) => q.as('patients_count'))
       .orderBy('name', 'asc')
 
     return response.ok(
@@ -56,22 +52,17 @@ export default class CompaniesController {
         trialEndsAt: c.trialEndsAt,
         dueDay: c.dueDay || 10,
         monthlyPrice: c.monthlyPrice ? Number(c.monthlyPrice) : 99.0,
-        nextBillingDate: c.nextBillingDate,
         lastPaymentDate: c.lastPaymentDate,
-        createdAt: c.createdAt,
-        updatedAt: c.updatedAt,
         usersCount: Number(c.$extras.users_count || 0),
-        patientsCount: Number(c.$extras.patients_count || 0),
         $extras: {
           users_count: Number(c.$extras.users_count || 0),
-          patients_count: Number(c.$extras.patients_count || 0),
         },
       }))
     )
   }
 
   /**
-   * Get single company details with full address and users (On-Demand)
+   * Get single company details with full address and invoices (On-Demand)
    */
   async show({ params, auth, response }: HttpContext) {
     const currentUser = auth.getUserOrFail()
@@ -84,9 +75,32 @@ export default class CompaniesController {
     }
 
     const company = await Company.query()
+      .select(
+        'id',
+        'name',
+        'cnpj',
+        'crefito',
+        'email',
+        'phone',
+        'address',
+        'logo_url',
+        'status',
+        'plan',
+        'max_physios',
+        'max_secretaries',
+        'subscription_status',
+        'trial_ends_at',
+        'due_day',
+        'monthly_price',
+        'last_payment_date'
+      )
       .where('id', Number(params.id))
-      .preload('users', (uQuery) => uQuery.orderBy('fullName', 'asc'))
-      .preload('subscriptionInvoices', (iQuery) => iQuery.orderBy('dueDate', 'desc').limit(12))
+      .preload('subscriptionInvoices', (iQuery) =>
+        iQuery
+          .select('id', 'company_id', 'title', 'amount', 'due_date', 'status')
+          .orderBy('dueDate', 'desc')
+          .limit(12)
+      )
       .firstOrFail()
 
     return response.ok({
@@ -106,22 +120,7 @@ export default class CompaniesController {
       trialEndsAt: company.trialEndsAt,
       dueDay: company.dueDay || 10,
       monthlyPrice: company.monthlyPrice ? Number(company.monthlyPrice) : 99.0,
-      nextBillingDate: company.nextBillingDate,
       lastPaymentDate: company.lastPaymentDate,
-      createdAt: company.createdAt,
-      updatedAt: company.updatedAt,
-      users: (company.users || []).map((u) => ({
-        id: u.id,
-        fullName: u.fullName,
-        email: u.email,
-        crefito: u.crefito,
-        role: u.role,
-        cpfCnpj: u.cpfCnpj,
-        phone: u.phone,
-        avatarUrl: u.avatarUrl,
-        active: u.active !== false,
-        companyId: u.companyId,
-      })),
       subscriptionInvoices: company.subscriptionInvoices || [],
     })
   }

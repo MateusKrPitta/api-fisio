@@ -115,9 +115,33 @@ export default class TeamController {
    */
   async index({ auth, request, response }: HttpContext) {
     const currentUser = auth.getUserOrFail()
-    const query = User.query().preload('company').orderBy('fullName', 'asc')
-
     const isAdmin = currentUser.role === 'superadmin' || currentUser.role === 'clinic_admin'
+
+    const selectCols = [
+      'id',
+      'full_name',
+      'email',
+      'crefito',
+      'role',
+      'company_id',
+      'phone',
+      'avatar_url',
+      'active',
+    ]
+    if (isAdmin) {
+      selectCols.push(
+        'cpf_cnpj',
+        'compensation_type',
+        'base_salary',
+        'session_rate',
+        'commission_percentage',
+        'payment_day',
+        'pix_key',
+        'bank_info'
+      )
+    }
+
+    const query = User.query().select(...selectCols).orderBy('fullName', 'asc')
 
     if (currentUser.role === 'superadmin') {
       const companyId = request.input('companyId')
@@ -149,7 +173,28 @@ export default class TeamController {
       return response.badRequest({ message: 'ID do usuário inválido.' })
     }
 
-    const user = await User.query().where('id', Number(params.id)).preload('company').firstOrFail()
+    const user = await User.query()
+      .select(
+        'id',
+        'full_name',
+        'email',
+        'crefito',
+        'role',
+        'company_id',
+        'cpf_cnpj',
+        'phone',
+        'avatar_url',
+        'active',
+        'compensation_type',
+        'base_salary',
+        'session_rate',
+        'commission_percentage',
+        'payment_day',
+        'pix_key',
+        'bank_info'
+      )
+      .where('id', Number(params.id))
+      .firstOrFail()
 
     if (
       currentUser.role !== 'superadmin' &&
@@ -274,11 +319,19 @@ export default class TeamController {
     user.avatarUrl = data.avatarUrl || null
     user.active = true
     user.compensationType = data.compensationType || null
-    user.baseSalary = data.baseSalary !== undefined && data.baseSalary !== null ? String(data.baseSalary) : null
-    user.sessionRate = data.sessionRate !== undefined && data.sessionRate !== null ? String(data.sessionRate) : null
+    user.baseSalary =
+      data.baseSalary !== undefined && data.baseSalary !== null && data.baseSalary !== ''
+        ? Number(data.baseSalary)
+        : null
+    user.sessionRate =
+      data.sessionRate !== undefined && data.sessionRate !== null && data.sessionRate !== ''
+        ? Number(data.sessionRate)
+        : null
     user.commissionPercentage =
-      data.commissionPercentage !== undefined && data.commissionPercentage !== null
-        ? String(data.commissionPercentage)
+      data.commissionPercentage !== undefined &&
+      data.commissionPercentage !== null &&
+      data.commissionPercentage !== ''
+        ? Number(data.commissionPercentage)
         : null
     user.paymentDay = data.paymentDay ? Number(data.paymentDay) : null
     user.pixKey = data.pixKey || null
@@ -411,10 +464,15 @@ export default class TeamController {
     if (isAdmin) {
       if (data.active !== undefined) user.active = Boolean(data.active)
       if (data.compensationType !== undefined) user.compensationType = data.compensationType || null
-      if (data.baseSalary !== undefined) user.baseSalary = data.baseSalary !== null ? String(data.baseSalary) : null
-      if (data.sessionRate !== undefined) user.sessionRate = data.sessionRate !== null ? String(data.sessionRate) : null
+      if (data.baseSalary !== undefined)
+        user.baseSalary = data.baseSalary !== null && data.baseSalary !== '' ? Number(data.baseSalary) : null
+      if (data.sessionRate !== undefined)
+        user.sessionRate = data.sessionRate !== null && data.sessionRate !== '' ? Number(data.sessionRate) : null
       if (data.commissionPercentage !== undefined)
-        user.commissionPercentage = data.commissionPercentage !== null ? String(data.commissionPercentage) : null
+        user.commissionPercentage =
+          data.commissionPercentage !== null && data.commissionPercentage !== ''
+            ? Number(data.commissionPercentage)
+            : null
       if (data.paymentDay !== undefined) user.paymentDay = data.paymentDay ? Number(data.paymentDay) : null
       if (data.pixKey !== undefined) user.pixKey = data.pixKey || null
       if (data.bankInfo !== undefined) user.bankInfo = data.bankInfo || null

@@ -6,6 +6,8 @@ import FinancialRecord from '#models/financial_record'
 import { DateTime } from 'luxon'
 import db from '@adonisjs/lucid/services/db'
 import AppointmentPolicy from '#policies/appointment_policy'
+import AuditService from '#services/audit_service'
+import NotificationService from '#services/notification_service'
 
 function checkTimeOverlap(startA: string, endA: string, startB: string, endB: string): boolean {
   const eA = endA && endA > startA ? endA : startA
@@ -131,14 +133,22 @@ export default class AppointmentsController {
       .leftJoin('patients', 'appointments.patient_id', 'patients.id')
       .leftJoin('users', 'appointments.user_id', 'users.id')
       .select(
-        'appointments.id', 'appointments.user_id', 'appointments.company_id', 'appointments.patient_id', 'appointments.template_id', 
-        'appointments.specialty', 'appointments.date', 'appointments.start_time', 'appointments.end_time', 
-        'appointments.status', 'appointments.notes', 'appointments.images', 'appointments.created_at', 'appointments.updated_at',
+        'appointments.id',
+        'appointments.patient_id',
+        'appointments.template_id',
+        'appointments.specialty',
+        'appointments.date',
+        'appointments.start_time',
+        'appointments.status',
         'patients.name as patient_name',
         'patients.phone as patient_phone',
         'users.full_name as physio_name'
       )
-      .select(db.raw(`CASE WHEN appointments.notes IS NOT NULL AND trim(appointments.notes) != '' AND appointments.notes NOT LIKE 'Sessão %' THEN true ELSE false END as has_evolution`))
+      .select(
+        db.raw(
+          `CASE WHEN (appointments.notes IS NOT NULL AND trim(appointments.notes) != '' AND (appointments.notes NOT LIKE 'Sessão %' OR length(trim(appointments.notes)) > 40)) OR (appointments.images IS NOT NULL AND appointments.images != '[]' AND trim(appointments.images) != '') THEN 1 ELSE 0 END as has_evolution`
+        )
+      )
 
     this.applyScope(query, user)
 
@@ -181,16 +191,15 @@ export default class AppointmentsController {
 
     const query = Appointment.query()
       .where('appointments.id', params.id)
-      .preload('user', (u) => u.select('id', 'full_name', 'email'))
+      .preload('user', (u) => u.select('id', 'full_name'))
       .preload('patient', (pQuery) => {
         pQuery
-          .preload('user', (u) => u.select('id', 'full_name', 'email'))
-          .preload('formRecords', (fQuery) => {
-            fQuery.select('id', 'patient_id', 'record_date')
-          })
+          .select('id', 'name', 'phone', 'user_id')
+          .preload('user', (u) => u.select('id', 'full_name'))
       })
-      .preload('template')
-      .preload('financialRecord')
+      .preload('financialRecord', (fQuery) =>
+        fQuery.select('id', 'appointment_id', 'status', 'paid_at')
+      )
 
     this.applyScope(query, user)
 
@@ -202,7 +211,12 @@ export default class AppointmentsController {
 
     await bouncer.with(AppointmentPolicy).authorize('view', appointment)
 
-    const hasEvolution = !!appointment.notes && appointment.notes.trim() !== '' && !appointment.notes.startsWith('Sessão ')
+    const hasNotes =
+      !!appointment.notes &&
+      appointment.notes.trim() !== '' &&
+      (!appointment.notes.startsWith('Sessão ') || appointment.notes.trim().length > 40)
+    const hasImages = Array.isArray(appointment.images) && appointment.images.length > 0
+    const hasEvolution = hasNotes || hasImages
     const serialized = appointment.serialize()
     serialized.has_evolution = hasEvolution
     serialized.hasEvolution = hasEvolution
@@ -313,6 +327,19 @@ export default class AppointmentsController {
     await appointment.load('template')
     await appointment.load('user', (u) => u.select('id', 'full_name', 'email'))
 
+    if (appointment.userId && appointment.userId !== user.id) {
+      await NotificationService.notifyAppointmentAssigned({
+        companyId: appointment.companyId || user.companyId || null,
+        assignedUserId: appointment.userId,
+        actorUserId: user.id,
+        actorName: user.fullName || user.email || 'Equipe',
+        patientName: appointment.patient?.fullName || appointment.patient?.name || 'Paciente',
+        dateStr: typeof date === 'string' ? date : date.toISODate() || '',
+        startTime: appointment.startTime,
+        appointmentId: appointment.id,
+      })
+    }
+
     return response.created(appointment)
   }
 
@@ -410,6 +437,7 @@ export default class AppointmentsController {
     await appointment.load('patient')
     await appointment.load('template')
     await appointment.load('user', (u) => u.select('id', 'full_name', 'email'))
+    await appointment.load('financialRecord')
 
     return response.ok(appointment)
   }
@@ -468,6 +496,22 @@ export default class AppointmentsController {
     await appointment.load('patient')
     await appointment.load('template')
     await appointment.load('financialRecord')
+
+    await AuditService.log({
+      userId: user.id,
+      companyId: financialRecord.companyId || user.companyId || null,
+      action: 'UPDATE',
+      tableName: 'financial_records',
+      recordId: financialRecord.id,
+      newData: {
+        status: financialRecord.status,
+        paidAt: financialRecord.paidAt ? financialRecord.paidAt.toISO() : null,
+        amount: financialRecord.amount,
+        title: financialRecord.title,
+        appointmentId: appointment.id,
+        event: 'APPOINTMENT_BAIXA',
+      },
+    })
 
     return response.ok({
       message: 'Atendimento e financeiro baixados com sucesso!',

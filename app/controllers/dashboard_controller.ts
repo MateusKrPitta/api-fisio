@@ -4,6 +4,7 @@ import Appointment from '#models/appointment'
 import PatientFormRecord from '#models/patient_form_record'
 import Evaluation from '#models/evaluation'
 import Company from '#models/company'
+import db from '@adonisjs/lucid/services/db'
 import { DateTime } from 'luxon'
 
 export default class DashboardController {
@@ -38,8 +39,6 @@ export default class DashboardController {
     // 1. Total Patients (all-time)
     const patientsQuery = Patient.query().count('* as total')
     this.applyScope(patientsQuery, user)
-    const patientsCountRes = await patientsQuery.first()
-    const totalPatients = Number(patientsCountRes?.$extras?.total || 0)
 
     // 2. Pending Evolutions
     const pendingEvolutionsQuery = Appointment.query()
@@ -54,6 +53,7 @@ export default class DashboardController {
       .leftJoin('patients', 'appointments.patient_id', 'patients.id')
       .select('patients.name as patient_name')
       .whereRaw(`(appointments.notes IS NULL OR trim(appointments.notes) = '' OR appointments.notes LIKE 'Sessão %')`)
+      .whereRaw(`(appointments.images IS NULL OR appointments.images = '[]' OR trim(appointments.images) = '')`)
       .whereNotIn('appointments.status', ['cancelado', 'desmarcado', 'ausente'])
       .where((q) => {
         q.where('appointments.date', '<=', todayStr).orWhereIn('appointments.status', [
@@ -65,9 +65,27 @@ export default class DashboardController {
       })
       .orderBy('appointments.date', 'desc')
       .limit(20)
-
     this.applyScope(pendingEvolutionsQuery, user, 'appointments')
-    const pendingEvolutionsList = await pendingEvolutionsQuery
+
+    // 3. Monthly appointments — select ONLY date and status (never load heavy HTML notes or base64 images)
+    const monthlyAppointmentsQuery = Appointment.query()
+      .select('date', 'status')
+      .where('date', '>=', monthStartStr)
+      .where('date', '<=', monthEndStr)
+    this.applyScope(monthlyAppointmentsQuery, user)
+
+    // 4. Birthdays of the Month (portable across SQLite and PostgreSQL)
+    const birthdaysQuery = Patient.query().select('id', 'name', 'birthdate').whereNotNull('birthdate')
+    this.applyScope(birthdaysQuery, user)
+
+    const [patientsCountRes, pendingEvolutionsList, monthlyApps, allBirthdaysRows] = await Promise.all([
+      patientsQuery.first(),
+      pendingEvolutionsQuery,
+      monthlyAppointmentsQuery,
+      birthdaysQuery,
+    ])
+
+    const totalPatients = Number(patientsCountRes?.$extras?.total || 0)
 
     const pendingEvolutions = pendingEvolutionsList.map((app) => ({
       id: app.id,
@@ -80,19 +98,11 @@ export default class DashboardController {
       hasEvolution: false,
     }))
 
-    // 3. Appointments logic (this month — compatible with both SQLite and PostgreSQL)
-    const monthlyAppointmentsQuery = Appointment.query()
-      .where('date', '>=', monthStartStr)
-      .where('date', '<=', monthEndStr)
-
-    this.applyScope(monthlyAppointmentsQuery, user)
-    const monthlyApps = await monthlyAppointmentsQuery
-
     let pendingAppointmentsThisMonth = 0
     let completedAppointmentsMonth = 0
     let todayAppointments = 0
 
-    // 4. Weekly Chart Data (this month)
+    // Weekly Chart Data (this month)
     const daysOfWeek = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']
     const weeklyCounts = [0, 0, 0, 0, 0, 0] // index 0=Mon, 5=Sat
 
@@ -122,19 +132,6 @@ export default class DashboardController {
       dia: label,
       atendimentos: weeklyCounts[idx],
     }))
-
-    // 5. Recent Patients (last 5)
-    const recentPatientsQuery = Patient.query()
-      .select('id', 'name', 'cpf', 'phone')
-      .orderBy('created_at', 'desc')
-      .limit(5)
-    this.applyScope(recentPatientsQuery, user)
-    const recentPatients = await recentPatientsQuery
-
-    // 6. Birthdays of the Month (portable across SQLite and PostgreSQL)
-    const birthdaysQuery = Patient.query().select('id', 'name', 'birthdate').whereNotNull('birthdate')
-    this.applyScope(birthdaysQuery, user)
-    const allBirthdaysRows = await birthdaysQuery
 
     const birthdaysOfMonth = allBirthdaysRows
       .filter((p) => p.birthdate?.month === currentMonth)
@@ -203,11 +200,15 @@ export default class DashboardController {
         totalEvaluationsAllTime += Number(legacyEvalRes?.$extras?.total || 0)
       }
 
-      // Check clinic / team setup
+      // Check clinic / team setup without loading base64 logo_url
       let hasTeamOrClinic = user.role === 'superadmin'
       if (!hasTeamOrClinic && user.companyId) {
-        const company = await Company.find(user.companyId)
-        hasTeamOrClinic = Boolean(company?.name || company?.logoUrl)
+        const company = await Company.query()
+          .select('id', 'name')
+          .select(db.raw(`CASE WHEN logo_url IS NOT NULL AND trim(logo_url) != '' THEN 1 ELSE 0 END as has_logo`))
+          .where('id', user.companyId)
+          .first()
+        hasTeamOrClinic = Boolean(company?.name || company?.$extras?.has_logo)
       }
 
       const hasPatient = totalPatients > 0
@@ -256,7 +257,6 @@ export default class DashboardController {
       todayAppointments,
       monthlyAppointmentsTotal: monthlyApps.length,
       weeklyChartData,
-      recentPatients,
       birthdaysOfMonth,
       onboarding,
     }

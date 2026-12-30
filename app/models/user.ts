@@ -22,6 +22,9 @@ export default class User extends compose(UserSchema, withAuthFinder(hash)) {
   @column.dateTime()
   declare onboardingCompletedAt: DateTime | null
 
+  @column()
+  declare lastSeenReleaseVersion: string | null
+
   @belongsTo(() => Company)
   declare company: BelongsTo<typeof Company>
 

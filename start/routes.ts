@@ -33,7 +33,7 @@ router
       const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV
       const isLocalhost = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.ip())
       const secretKey = process.env.SEED_SECRET_KEY
-      const providedKey = request.header('x-seed-key') || request.input('key')
+      const providedKey = request.header('x-seed-key')
 
       const authorizedWithKey = Boolean(secretKey && providedKey === secretKey)
       const authorizedInLocalDev = Boolean(isDev && isLocalhost)
@@ -236,6 +236,20 @@ router
         router.get('system-settings', [SystemSettingsController, 'index'])
         router.post('system-settings', [SystemSettingsController, 'update'])
         router.post('system-settings/test-mercadopago', [SystemSettingsController, 'testConnection'])
+
+        // Notifications Center (Multi-Tenant & RBAC) + Web Push (VAPID)
+        const NotificationsController = () => import('#controllers/notifications_controller')
+        router.get('notifications/unread-count', [NotificationsController, 'unreadCount'])
+        router.get('notifications/push/vapid-key', [NotificationsController, 'vapidPublicKey'])
+        router.post('notifications/push/subscribe', [NotificationsController, 'subscribePush'])
+        router.post('notifications/push/unsubscribe', [NotificationsController, 'unsubscribePush'])
+        router.post('notifications/push/test', [NotificationsController, 'sendTestPush'])
+        router.get('notifications/releases/:version', [NotificationsController, 'showRelease'])
+        router.post('notifications/releases/:version/seen', [NotificationsController, 'markReleaseSeen'])
+        router.get('notifications', [NotificationsController, 'index'])
+        router.patch('notifications/read-all', [NotificationsController, 'markAllAsRead'])
+        router.patch('notifications/:id/read', [NotificationsController, 'markAsRead'])
+        router.delete('notifications/:id', [NotificationsController, 'destroy'])
       })
       .use(middleware.auth())
 

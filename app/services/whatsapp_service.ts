@@ -1,4 +1,5 @@
 import QRCode from 'qrcode'
+import logger from '@adonisjs/core/services/logger'
 import makeWASocket, {
   DisconnectReason,
   useMultiFileAuthState,
@@ -172,7 +173,7 @@ export class WhatsAppService {
         }
       }
     } catch (e) {
-      console.error('Error handling auto confirmation:', e)
+      logger.error({ err: e }, 'Error handling auto confirmation')
     }
   }
 

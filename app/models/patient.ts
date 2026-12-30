@@ -1,4 +1,5 @@
 import { BaseModel, column, belongsTo, hasMany, beforeSave, afterCreate, beforeDelete } from '@adonisjs/lucid/orm'
+import logger from '@adonisjs/core/services/logger'
 import type { BelongsTo, HasMany } from '@adonisjs/lucid/types/relations'
 import { DateTime } from 'luxon'
 import User from '#models/user'
@@ -107,7 +108,7 @@ export default class Patient extends BaseModel {
         patient.$trx ? { client: patient.$trx } : undefined
       )
     } catch (e) {
-      console.error('Patient logAuditSave failure:', e)
+      logger.error({ err: e }, 'Patient logAuditSave failure')
     }
   }
 
@@ -134,7 +135,7 @@ export default class Patient extends BaseModel {
         await log.save()
       }
     } catch (e) {
-      console.error('Patient logAuditCreate failure:', e)
+      logger.error({ err: e }, 'Patient logAuditCreate failure')
     }
   }
 
@@ -160,7 +161,7 @@ export default class Patient extends BaseModel {
         patient.$trx ? { client: patient.$trx } : undefined
       )
     } catch (e) {
-      console.error('Patient logAuditDelete failure:', e)
+      logger.error({ err: e }, 'Patient logAuditDelete failure')
     }
   }
 }

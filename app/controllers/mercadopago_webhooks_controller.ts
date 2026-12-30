@@ -1,6 +1,8 @@
 import type { HttpContext } from '@adonisjs/core/http'
+import logger from '@adonisjs/core/services/logger'
 import SubscriptionInvoice from '#models/subscription_invoice'
 import { MercadoPagoService } from '#services/mercadopago_service'
+import NotificationService from '#services/notification_service'
 import { DateTime } from 'luxon'
 import crypto from 'node:crypto'
 
@@ -107,10 +109,18 @@ export default class MercadoPagoWebhooksController {
               })
               await company.save()
             }
+
+            await NotificationService.notifySubscriptionPaid({
+              companyId: invoice.companyId,
+              companyName: company?.name || 'Clínica',
+              invoiceId: invoice.id,
+              invoiceTitle: invoice.title,
+              amount: Number(invoice.amount || 0),
+            })
           }
         }
       } catch (err: any) {
-        console.error('Erro ao processar Webhook Mercado Pago:', err.message)
+        logger.error({ err }, 'Erro ao processar Webhook Mercado Pago')
       }
     }
 

@@ -1,5 +1,6 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import SystemSetting from '#models/system_setting'
+import { updateSystemSettingsValidator } from '#validators/system_setting'
 
 export default class SystemSettingsController {
   /**
@@ -56,7 +57,7 @@ export default class SystemSettingsController {
       gracePeriodDays,
       defaultTrialDays,
       defaultMonthlyPrice,
-    } = request.all()
+    } = await request.validateUsing(updateSystemSettingsValidator)
 
     if (mpAccessToken !== undefined && mpAccessToken.trim() !== '') {
       await SystemSetting.set('mp_access_token', mpAccessToken.trim(), 'Token de Acesso do Mercado Pago')

@@ -56,4 +56,9 @@ export default await Env.create(new URL('../', import.meta.url), {
   // Mercado Pago
   MP_ACCESS_TOKEN: Env.schema.string.optional(),
   MP_PUBLIC_KEY: Env.schema.string.optional(),
+
+  // Web Push (VAPID)
+  VAPID_PUBLIC_KEY: Env.schema.string.optional(),
+  VAPID_PRIVATE_KEY: Env.schema.string.optional(),
+  VAPID_SUBJECT: Env.schema.string.optional(),
 })

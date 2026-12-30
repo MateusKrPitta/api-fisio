@@ -5,22 +5,41 @@ import { createEvaluationValidator } from '#validators/evaluation'
 import { DateTime } from 'luxon'
 
 export default class EvaluationsController {
+  private applyPatientScope(query: any, user: any) {
+    if (user.role === 'superadmin') {
+      return query
+    }
+    if (user.role === 'clinic_admin' || user.role === 'secretary') {
+      if (user.companyId) {
+        return query.where((q: any) => {
+          q.where('company_id', user.companyId).orWhere('user_id', user.id)
+        })
+      }
+      return query.where('user_id', user.id)
+    }
+    return query.where('user_id', user.id)
+  }
+
   /**
    * List all evaluations for a specific patient.
    */
   async index({ auth, params, response }: HttpContext) {
     const user = auth.getUserOrFail()
 
-    const patient = await Patient.query()
-      .where('id', params.patientId)
-      .where('user_id', user.id)
-      .first()
+    const patientQuery = Patient.query().select('id').where('id', params.patientId)
+    this.applyPatientScope(patientQuery, user)
+    const patient = await patientQuery.first()
 
     if (!patient) {
-      return response.notFound({ error: 'Paciente não encontrado.' })
+      return response.notFound({ error: 'Paciente não encontrado.', message: 'Paciente não encontrado.' })
     }
 
-    return await patient.related('evaluations').query().orderBy('date', 'desc')
+    return await patient
+      .related('evaluations')
+      .query()
+      .select('id', 'patient_id', 'date', 'overall', 'created_at')
+      .orderBy('date', 'desc')
+      .limit(50)
   }
 
   /**
@@ -29,13 +48,12 @@ export default class EvaluationsController {
   async store({ auth, params, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
 
-    const patient = await Patient.query()
-      .where('id', params.patientId)
-      .where('user_id', user.id)
-      .first()
+    const patientQuery = Patient.query().where('id', params.patientId)
+    this.applyPatientScope(patientQuery, user)
+    const patient = await patientQuery.first()
 
     if (!patient) {
-      return response.notFound({ error: 'Paciente não encontrado.' })
+      return response.notFound({ error: 'Paciente não encontrado.', message: 'Paciente não encontrado.' })
     }
 
     const payload = await request.validateUsing(createEvaluationValidator)
@@ -59,18 +77,21 @@ export default class EvaluationsController {
     // Somente o administrador / superadmin pode excluir avaliações
     const isAdmin = ['superadmin', 'clinic_admin', 'admin'].includes(user.role)
     if (!isAdmin) {
-      return response.forbidden({ error: 'Apenas o administrador da clínica pode excluir avaliações.' })
+      return response.forbidden({
+        error: 'Apenas o administrador da clínica pode excluir avaliações.',
+        message: 'Apenas o administrador da clínica pode excluir avaliações.',
+      })
     }
 
     const evaluation = await Evaluation.query()
       .where('id', params.id)
       .whereHas('patient', (query) => {
-        query.where('user_id', user.id)
+        this.applyPatientScope(query, user)
       })
       .first()
 
     if (!evaluation) {
-      return response.notFound({ error: 'Avaliação não encontrada.' })
+      return response.notFound({ error: 'Avaliação não encontrada.', message: 'Avaliação não encontrada.' })
     }
 
     await evaluation.delete()

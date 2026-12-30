@@ -1,16 +1,19 @@
 import type { HttpContext } from '@adonisjs/core/http'
+import logger from '@adonisjs/core/services/logger'
 import PatientFormRecord from '#models/patient_form_record'
 import Patient from '#models/patient'
+import db from '@adonisjs/lucid/services/db'
 import { DateTime } from 'luxon'
 import crypto from 'node:crypto'
 import AuditService from '#services/audit_service'
+import NotificationService from '#services/notification_service'
 
 export default class PatientFormRecordsController {
   private async getPatientScoped(patientId: number | string, user: any) {
     if (user.role === 'secretary') {
       return null
     }
-    const query = Patient.query().where('id', patientId)
+    const query = Patient.query().select('id').where('id', patientId)
     if (user.role === 'superadmin') {
       return await query.first()
     }
@@ -37,13 +40,38 @@ export default class PatientFormRecordsController {
     const startDate = request.input('startDate') || request.input('start_date')
     const endDate = request.input('endDate') || request.input('end_date')
     const templateId = request.input('templateId') || request.input('template_id')
+    const isFull = request.input('full') === 'true'
 
     const query = PatientFormRecord.query()
       .where('patient_id', params.patientId)
-      .preload('template')
-      .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'email', 'crefito'))
+      .preload('template', (tQuery) => tQuery.select('id', 'title', 'description', 'module_ids'))
+      .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'crefito'))
       .orderBy('record_date', 'desc')
       .orderBy('id', 'desc')
+      .limit(100)
+
+    if (!isFull) {
+      const dialectName = String(db.connection().dialect.name || '').toLowerCase()
+      const imagesCountExpr = dialectName.includes('postgres')
+        ? `CASE WHEN images IS NOT NULL AND trim(images) LIKE '[%' THEN json_array_length(images::json) ELSE 0 END as images_count`
+        : `CASE WHEN images IS NOT NULL AND trim(images) LIKE '[%' THEN json_array_length(images) ELSE 0 END as images_count`
+
+      query
+        .select(
+          'id',
+          'patient_id',
+          'template_id',
+          'user_id',
+          'record_date',
+          'signature_status',
+          'signature_token',
+          'signed_at',
+          'signed_by_name',
+          'created_at'
+        )
+        .select(db.raw(`CASE WHEN notes IS NOT NULL AND trim(notes) != '' THEN 1 ELSE 0 END as has_notes`))
+        .select(db.raw(imagesCountExpr))
+    }
 
     if (startDate && endDate) {
       query.whereBetween('record_date', [startDate, endDate])
@@ -59,8 +87,6 @@ export default class PatientFormRecordsController {
 
     const records = await query
 
-    const isFull = request.input('full') === 'true'
-
     if (!isFull) {
       const summaryRecords = records.map((r) => {
         let recModuleIds: number[] = []
@@ -72,43 +98,26 @@ export default class PatientFormRecordsController {
           } catch (e) {}
         }
 
-        let imagesCount = 0
-        const rawImages: any = r.images
-        if (Array.isArray(rawImages)) {
-          imagesCount = rawImages.length
-        } else if (typeof rawImages === 'string' && rawImages.trim().length > 0) {
-          try {
-            const parsed = JSON.parse(rawImages)
-            if (Array.isArray(parsed)) imagesCount = parsed.length
-            else imagesCount = 1
-          } catch {
-            imagesCount = 1
-          }
-        }
+        const imagesCount = Number(r.$extras?.images_count || 0)
+        const hasNotes = Boolean(r.$extras?.has_notes)
 
         return {
           id: r.id,
           patientId: r.patientId,
           templateId: r.templateId,
-          userId: r.userId,
           recordDate: r.recordDate,
           signatureStatus: r.signatureStatus || 'pendente',
           signatureToken: r.signatureToken,
           signedAt: r.signedAt,
           signedByName: r.signedByName,
-          signedByCpf: r.signedByCpf,
           createdAt: r.createdAt,
-          updatedAt: r.updatedAt,
           imagesCount,
-          hasNotes: !!r.notes,
-          user: r.user ? { id: r.user.id, fullName: r.user.fullName, email: r.user.email, crefito: r.user.crefito } : null,
+          hasNotes,
+          user: r.user ? { id: r.user.id, fullName: r.user.fullName, crefito: r.user.crefito } : null,
           template: r.template
             ? {
                 id: r.template.id,
                 title: r.template.title,
-                description: r.template.description,
-                category: (r.template as any).category || 'Geral',
-                moduleIds: r.template.moduleIds,
                 modulesCount: (r.template.title && r.template.title.includes('+'))
                   ? r.template.title.split('+').map((s: string) => s.trim()).filter(Boolean).length
                   : (Array.isArray(recModuleIds) && recModuleIds.length > 0 ? recModuleIds.length : 1),
@@ -137,8 +146,13 @@ export default class PatientFormRecordsController {
     const CustomModule = (await import('#models/custom_module')).default
     const modules = allModuleIds.size > 0
       ? await CustomModule.query()
+          .select('id', 'name', 'category', 'description')
           .whereIn('id', Array.from(allModuleIds))
-          .preload('fields', (q) => q.orderBy('sort_order', 'asc'))
+          .preload('fields', (q) =>
+            q
+              .select('id', 'module_id', 'label', 'field_type', 'options', 'unit', 'help_text', 'group', 'is_required', 'sort_order')
+              .orderBy('sort_order', 'asc')
+          )
       : []
 
     const modulesMap = new Map(modules.map((m) => [m.id, m]))
@@ -175,9 +189,8 @@ export default class PatientFormRecordsController {
     const user = auth.getUserOrFail()
     const record = await PatientFormRecord.query()
       .where('id', params.id)
-      .preload('template')
-      .preload('user')
-      .preload('patient')
+      .preload('template', (tQuery) => tQuery.select('id', 'title', 'description', 'module_ids'))
+      .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'crefito'))
       .first()
 
     if (!record) {
@@ -204,8 +217,13 @@ export default class PatientFormRecordsController {
         if (Array.isArray(moduleIds) && moduleIds.length > 0) {
           const CustomModule = (await import('#models/custom_module')).default
           recModules = await CustomModule.query()
+            .select('id', 'name', 'category', 'description')
             .whereIn('id', moduleIds)
-            .preload('fields', (q) => q.orderBy('sort_order', 'asc'))
+            .preload('fields', (q) =>
+              q
+                .select('id', 'module_id', 'label', 'field_type', 'options', 'unit', 'help_text', 'group', 'is_required', 'sort_order')
+                .orderBy('sort_order', 'asc')
+            )
         }
       } catch (e) {}
     }
@@ -284,7 +302,7 @@ export default class PatientFormRecordsController {
         }
       }
     } catch (e) {
-      console.error('Erro ao sincronizar evolução com agendamento:', e)
+      logger.error({ err: e }, 'Erro ao sincronizar evolução com agendamento')
     }
 
     let recModules: any[] = []
@@ -407,9 +425,9 @@ export default class PatientFormRecordsController {
 
     const record = await PatientFormRecord.query()
       .where('signature_token', token)
-      .preload('template')
-      .preload('patient')
-      .preload('user')
+      .preload('template', (tQuery) => tQuery.select('id', 'title', 'description', 'module_ids'))
+      .preload('patient', (pQuery) => pQuery.select('id', 'name', 'birthdate', 'gender', 'company_id'))
+      .preload('user', (uQuery) => uQuery.select('id', 'full_name', 'email', 'crefito', 'avatar_url', 'company_id'))
       .first()
 
     if (!record) {
@@ -425,8 +443,11 @@ export default class PatientFormRecordsController {
         if (Array.isArray(moduleIds) && moduleIds.length > 0) {
           const CustomModule = (await import('#models/custom_module')).default
           recModules = await CustomModule.query()
+            .select('id', 'name', 'category')
             .whereIn('id', moduleIds)
-            .preload('fields', (q) => q.orderBy('sort_order', 'asc'))
+            .preload('fields', (q) =>
+              q.select('id', 'module_id', 'label', 'unit', 'sort_order').orderBy('sort_order', 'asc')
+            )
         }
       } catch (e) {}
     }
@@ -443,7 +464,7 @@ export default class PatientFormRecordsController {
     if (companyId) {
       try {
         const Company = (await import('#models/company')).default
-        const comp = await Company.find(companyId)
+        const comp = await Company.query().select('id', 'name', 'logo_url', 'phone').where('id', companyId).first()
         if (comp) {
           clinicData = {
             id: comp.id,
@@ -552,6 +573,14 @@ export default class PatientFormRecordsController {
         signedByCpf: record.signedByCpf,
         ip: request.ip(),
       },
+    })
+
+    await NotificationService.notifyEvaluationSigned({
+      companyId: record.patient?.companyId || null,
+      evaluatorUserId: record.userId,
+      patientName: record.patient?.name || 'Paciente',
+      signedByName: record.signedByName,
+      recordId: record.id,
     })
 
     return response.ok({

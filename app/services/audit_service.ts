@@ -1,3 +1,4 @@
+import logger from '@adonisjs/core/services/logger'
 import AuditLog from '#models/audit_log'
 
 export default class AuditService {
@@ -25,7 +26,7 @@ export default class AuditService {
       })
     } catch (e) {
       // Fail-safe: Audit logging error should never interrupt the primary transaction
-      console.error('AuditLog failure:', e)
+      logger.error({ err: e }, 'AuditLog failure')
     }
   }
 }
