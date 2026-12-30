@@ -60,6 +60,10 @@ export default class AccessTokensController {
             plan: company.plan || 'bronze',
             maxPhysios: company.maxPhysios,
             maxSecretaries: company.maxSecretaries,
+            subscriptionStatus: company.subscriptionStatus || 'trial',
+            trialEndsAt: company.trialEndsAt?.toISO() || null,
+            dueDay: company.dueDay || 10,
+            monthlyPrice: company.monthlyPrice ? Number(company.monthlyPrice) : 99.0,
           }
         : null,
     }

@@ -30,6 +30,15 @@ export default class Company extends BaseModel {
   declare address: string | null
 
   @column()
+  declare referralSource: string | null
+
+  @column()
+  declare teamSize: string | null
+
+  @column()
+  declare primaryGoal: string | null
+
+  @column()
   declare logoUrl: string | null
 
   @column()

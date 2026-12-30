@@ -23,10 +23,12 @@ router
     // Public evaluation preview & digital signature endpoints (no login required, rate-limited)
     const PatientFormRecordsController = () => import('#controllers/patient_form_records_controller')
     const SatisfactionSurveysController = () => import('#controllers/satisfaction_surveys_controller')
+    const CommercialLeadsController = () => import('#controllers/commercial_leads_controller')
     router.get('public/evaluations/:token', [PatientFormRecordsController, 'showPublic']).use(publicSignatureLimiter)
     router.post('public/evaluations/:token/sign', [PatientFormRecordsController, 'signPublic']).use(publicSignatureLimiter)
     router.get('public/satisfaction-surveys/:token', [SatisfactionSurveysController, 'showPublic']).use(publicSignatureLimiter)
     router.post('public/satisfaction-surveys/:token', [SatisfactionSurveysController, 'submitPublic']).use(publicSignatureLimiter)
+    router.post('public/leads', [CommercialLeadsController, 'storePublic']).use(publicSignatureLimiter)
 
     // Initial database seeding trigger endpoint (Protected: explicit local dev or constant-time SEED_SECRET_KEY)
     router.get('system-init-seed', async ({ request, response }) => {
@@ -231,6 +233,10 @@ router
         router.get('system-settings', [SystemSettingsController, 'index'])
         router.post('system-settings', [SystemSettingsController, 'update'])
         router.post('system-settings/test-mercadopago', [SystemSettingsController, 'testConnection'])
+
+        // SuperAdmin Acquisition Intelligence & Site Leads CRM
+        router.get('admin/acquisition', [CommercialLeadsController, 'analytics'])
+        router.patch('admin/leads/:id', [CommercialLeadsController, 'update'])
 
         // Notifications Center (Multi-Tenant & RBAC) + Web Push (VAPID)
         const NotificationsController = () => import('#controllers/notifications_controller')

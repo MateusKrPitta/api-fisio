@@ -90,8 +90,39 @@ export class AuthAccessTokenSchema extends BaseModel {
   declare updatedAt: DateTime | null
 }
 
+export class CommercialLeadSchema extends BaseModel {
+  static $columns = ['clinicName', 'createdAt', 'email', 'id', 'message', 'name', 'notes', 'phone', 'sourcePage', 'status', 'subject', 'updatedAt', 'utmSource'] as const
+  $columns = CommercialLeadSchema.$columns
+  @column()
+  declare clinicName: string | null
+  @column.dateTime({ autoCreate: true })
+  declare createdAt: DateTime
+  @column()
+  declare email: string | null
+  @column({ isPrimary: true })
+  declare id: number
+  @column()
+  declare message: string | null
+  @column()
+  declare name: string
+  @column()
+  declare notes: string | null
+  @column()
+  declare phone: string
+  @column()
+  declare sourcePage: string
+  @column()
+  declare status: string
+  @column()
+  declare subject: string
+  @column.dateTime({ autoCreate: true, autoUpdate: true })
+  declare updatedAt: DateTime | null
+  @column()
+  declare utmSource: string | null
+}
+
 export class CompanySchema extends BaseModel {
-  static $columns = ['address', 'cnpj', 'createdAt', 'crefito', 'dueDay', 'email', 'id', 'lastPaymentDate', 'logoUrl', 'maxPhysios', 'maxSecretaries', 'monthlyPrice', 'mpCustomerId', 'mpSubscriptionId', 'name', 'nextBillingDate', 'phone', 'plan', 'status', 'subscriptionStatus', 'trialEndsAt', 'updatedAt'] as const
+  static $columns = ['address', 'cnpj', 'createdAt', 'crefito', 'dueDay', 'email', 'id', 'lastPaymentDate', 'logoUrl', 'maxPhysios', 'maxSecretaries', 'monthlyPrice', 'mpCustomerId', 'mpSubscriptionId', 'name', 'nextBillingDate', 'phone', 'plan', 'primaryGoal', 'referralSource', 'status', 'subscriptionStatus', 'teamSize', 'trialEndsAt', 'updatedAt'] as const
   $columns = CompanySchema.$columns
   @column()
   declare address: string | null
@@ -130,9 +161,15 @@ export class CompanySchema extends BaseModel {
   @column()
   declare plan: string
   @column()
+  declare primaryGoal: string | null
+  @column()
+  declare referralSource: string | null
+  @column()
   declare status: string
   @column()
   declare subscriptionStatus: string
+  @column()
+  declare teamSize: string | null
   @column.dateTime()
   declare trialEndsAt: DateTime | null
   @column.dateTime({ autoCreate: true, autoUpdate: true })

@@ -7,7 +7,19 @@ export default class ProfileController {
     let company: Company | null = null
     if (user.companyId) {
       company = await Company.query()
-        .select('id', 'name', 'logo_url', 'status', 'plan', 'subscription_status', 'due_day', 'monthly_price')
+        .select(
+          'id',
+          'name',
+          'logo_url',
+          'status',
+          'plan',
+          'max_physios',
+          'max_secretaries',
+          'subscription_status',
+          'trial_ends_at',
+          'due_day',
+          'monthly_price'
+        )
         .where('id', user.companyId)
         .first()
     }
@@ -27,7 +39,10 @@ export default class ProfileController {
             logoUrl: company.logoUrl,
             status: company.status,
             plan: company.plan || 'bronze',
+            maxPhysios: company.maxPhysios,
+            maxSecretaries: company.maxSecretaries,
             subscriptionStatus: company.subscriptionStatus || 'trial',
+            trialEndsAt: company.trialEndsAt?.toISO() || null,
             dueDay: company.dueDay || 10,
             monthlyPrice: company.monthlyPrice ? Number(company.monthlyPrice) : 99.0,
           }
