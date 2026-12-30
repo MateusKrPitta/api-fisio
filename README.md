@@ -24,14 +24,18 @@ A **`api-fisio`** é o backend oficial do **FisMovie**, construído com **Adonis
 
 ## ✨ Funcionalidades
 
-- **🏢 Arquitetura Multi-Tenant & RBAC**: Isolamento por clínica (`company_id`) com controle de acesso por perfis (`superadmin`, `clinic_admin`, fisioterapeuta e secretária) e cotas por plano.
-- **🔐 Segurança & LGPD**: Autenticação via Bearer Access Tokens (`@adonisjs/auth`), rate limiting por endpoint (`@adonisjs/limiter`), logs de auditoria (`AuditService`) e mascaramento/anonimização de dados sensíveis em endpoints públicos.
-- **👥 Pacientes & Agenda**: CRUD completo de pacientes, aniversariantes, agendamentos, evoluções clínicas e fluxo de baixa de sessões.
-- **📝 Avaliações & Fichas Personalizadas**: Módulos dinâmicos, campos customizáveis, modelos de fichas técnicas, suporte a escalas clínicas (como **MoCA**, **TC6** e **TSL 1min**) e **assinatura digital pública** via token.
+- **🏢 Arquitetura Multi-Tenant & RBAC**: Isolamento rigoroso por clínica (`company_id` + `TenantGuardService`) com controle de acesso por perfis (`superadmin`, `clinic_admin`, `physiotherapist` e `secretary`) e cotas por plano.
+- **🔐 Segurança & LGPD**: Autenticação via Bearer Access Tokens (`@adonisjs/auth`) com revogação na troca de senha, `CORS_ORIGIN` configurável, rate limiting por endpoint (`@adonisjs/limiter`), validação HMAC com janela anti-replay no Mercado Pago, proteção anti-SSRF no Web Push, bloqueio pós-assinatura (`409 Conflict`), expiração de links públicos (`410 Gone` via `PUBLIC_SIGNATURE_TTL_DAYS`), logs de auditoria (`AuditService`) e minimização de dados sensíveis.
+- **🔔 Central de Notificações, Novidades da Versão & Web Push**:
+  - Notificações multi-tenant filtradas por perfil (`clinical`, `schedule`, `financial`, `birthday`, `system`) com paginação em `camelCase` e contador leve (`/notifications/unread-count`).
+  - Catálogo de novidades da versão em código (`app/data/releases.ts`) com elegibilidade por data de cadastro, janela de expiração e confirmação única.
+  - **Web Push na tela de bloqueio** (`web-push` com chaves VAPID e `urgency: 'high'`) para eventos em tempo real e **agendador automático em segundo plano** (`PushSchedulerService`) com lembretes 30 min antes de cada atendimento e resumo matinal diário.
+- **👥 Pacientes & Agenda**: CRUD completo de pacientes, aniversariantes, agendamentos, evoluções clínicas e respostas enxutas otimizadas (sem blobs pesados em listagens).
+- **📝 Avaliações & Fichas Personalizadas**: Módulos dinâmicos, campos customizáveis, modelos de fichas técnicas, suporte a escalas clínicas (como **MoCA**, **TC6**, **TSL 1min**, **NIHSS**, **PREP2**, **MRC**, **FPM**) e **assinatura digital pública** via token com validade configurável.
 - **🤖 Relatórios Clínicos com IA**: Geração automática de análises clínicas e relatórios de evolução utilizando a API do **Google Gemini**, com histórico de laudos salvos.
-- **⭐ Pesquisas de Satisfação (NPS)**: Envio e coleta de avaliações públicas de satisfação vinculadas ao paciente.
-- **💰 Financeiro & Folha da Equipe**: Controle de receitas/despesas e prévia/geração de folha de pagamento e comissionamento de profissionais.
-- **💳 Assinaturas SaaS (Mercado Pago)**: Gestão de faturas mensais em lote, pagamento via **PIX** e **Checkout**, além de webhook dedicado para confirmação automática.
+- **⭐ Pesquisas de Satisfação (NPS)**: Envio e coleta de avaliações públicas de satisfação vinculadas ao paciente, com alerta imediato ao fisioterapeuta e gestor.
+- **💰 Financeiro, Paginação, Estorno & Folha da Equipe**: Controle paginado de receitas/despesas, baixa e **estorno auditado de baixa** (`baixado` → `pendente`), além de prévia e geração de folha de pagamento e comissionamento.
+- **💳 Assinaturas SaaS (Mercado Pago)**: Gestão de faturas mensais em lote, pagamento via **PIX** e **Checkout**, além de webhook dedicado para confirmação automática e notificação instantânea.
 
 ---
 
@@ -43,8 +47,8 @@ A **`api-fisio`** é o backend oficial do **FisMovie**, construído com **Adonis
 | **Framework** | AdonisJS 7 (`@adonisjs/core`, `@adonisjs/auth`, `@adonisjs/cors`, `@adonisjs/shield`, `@adonisjs/limiter`) |
 | **ORM & Banco de Dados** | Lucid ORM, `better-sqlite3` (desenvolvimento local), `pg` / PostgreSQL (produção) |
 | **Validação** | VineJS |
-| **Integrações** | Mercado Pago SDK, Google Gemini API, Baileys / QRCode |
-| **Qualidade & Testes** | Japa, ESLint, Prettier |
+| **Integrações** | Mercado Pago SDK, Google Gemini API, `web-push` (VAPID), Baileys / QRCode |
+| **Qualidade & Testes** | Japa (12 testes funcionais), ESLint, Prettier, `tsc --noEmit` |
 
 ---
 
@@ -53,20 +57,24 @@ A **`api-fisio`** é o backend oficial do **FisMovie**, construído com **Adonis
 ```text
 api-fisio/
 ├── app/
-│   ├── controllers/     # Controladores HTTP (auth, pacientes, agenda, IA, financeiro, SaaS, webhooks)
+│   ├── controllers/     # Controladores HTTP (auth, pacientes, agenda, notificações, IA, financeiro, SaaS, webhooks)
+│   ├── data/            # Catálogo versionado de novidades (releases.ts)
 │   ├── middleware/      # Autenticação e proteção de rotas
-│   ├── models/          # Modelos Lucid (User, Company, Patient, Appointment, FormTemplate, etc.)
-│   ├── services/        # Serviços de auditoria, Mercado Pago e WhatsApp
-│   └── validators/      # Validações VineJS
+│   ├── models/          # Modelos Lucid (User, Company, Patient, Appointment, Notification, PushSubscription, etc.)
+│   ├── services/        # Serviços (TenantGuard, Notification, WebPush, PushScheduler, Audit, MercadoPago, WhatsApp)
+│   └── validators/      # Validações VineJS (incluindo push_subscription.ts)
 ├── config/              # Configurações de banco, CORS, auth, sessão, criptografia e rate limiter
 ├── database/
-│   ├── migrations/      # Migrations SQL (SQLite e PostgreSQL)
+│   ├── migrations/      # Migrations SQL compatíveis com SQLite e PostgreSQL
 │   └── seeders/         # Seeder inicial de empresa e usuários
 ├── start/
 │   ├── env.ts           # Validação de variáveis de ambiente
 │   ├── kernel.ts        # Registro de middlewares
 │   ├── limiter.ts       # Regras de rate limit
+│   ├── push_scheduler.ts# Agendador em segundo plano de lembretes Push (ambiente web)
 │   └── routes.ts        # Definição de todas as rotas (/api/v1)
+├── tests/functional/    # Suíte Japa (segurança multi-tenant/RBAC, financeiro, notificações/push, assinatura pública)
+├── BACKEND_STANDARDS.md # Guia oficial de regras e padrões do backend
 ├── Procfile             # Comando de inicialização para deploy (Railway)
 └── .env.example         # Modelo de variáveis de ambiente
 ```
@@ -136,12 +144,17 @@ A API estará disponível em **`http://localhost:3333`** (prefixo principal: **`
 | `APP_URL` | Não | URL pública da aplicação (usada para callbacks/webhooks) |
 | `DB_CONNECTION` | Não | `sqlite` (padrão em dev) ou `pg` (padrão em produção) |
 | `DATABASE_URL` | Prod | String de conexão PostgreSQL (suporta também `DB_HOST`, `PGHOST`, etc.) |
+| `CORS_ORIGIN` | Prod | Origens permitidas separadas por vírgula (ex.: `https://seu-frontend.vercel.app`) |
 | `LIMITER_STORE` | Não | `memory` (ideal para SQLite local) ou `database` |
+| `PUBLIC_SIGNATURE_TTL_DAYS` | Não | Validade em dias dos links públicos de assinatura (padrão: `7`) |
+| `VAPID_PUBLIC_KEY` | Push | Chave pública VAPID para Web Push (`npx web-push generate-vapid-keys`) |
+| `VAPID_PRIVATE_KEY` | Push | Chave privada VAPID para Web Push (nunca expor no frontend) |
+| `VAPID_SUBJECT` | Push | Contato do remetente VAPID (ex.: `mailto:suporte@fismovie.com.br`) |
 | `GEMINI_API_KEY` | Opcional | Chave da API do Google Gemini para relatórios clínicos com IA |
 | `MP_ACCESS_TOKEN` | Opcional | Access Token do Mercado Pago (também configurável via painel Superadmin) |
 | `MP_PUBLIC_KEY` | Opcional | Public Key do Mercado Pago |
-| `MP_WEBHOOK_SECRET` | Opcional | Segredo de validação dos webhooks do Mercado Pago |
-| `SEED_SECRET_KEY` | Opcional | Chave para autorizar a rota `/api/v1/system-init-seed` fora de localhost |
+| `MP_WEBHOOK_SECRET` | Prod | Segredo HMAC para validação e proteção anti-replay dos webhooks do Mercado Pago |
+| `SEED_SECRET_KEY` | Opcional | Chave enviada via header `x-seed-key` para autorizar `/api/v1/system-init-seed` |
 
 ---
 
@@ -153,15 +166,23 @@ Todas as rotas da aplicação utilizam o prefixo `/api/v1`:
 | :--- | :--- |
 | **Autenticação** | `POST /auth/signup`, `POST /auth/login`, `GET /account/profile`, `POST /account/logout` |
 | **Dashboard** | `GET /dashboard` |
+| **Notificações & Web Push** | `GET /notifications/unread-count`, `GET /notifications`, `PATCH /notifications/:id/read`, `PATCH /notifications/read-all`, `GET /notifications/releases/:version`, `POST /notifications/releases/:version/seen`, `GET /notifications/push/vapid-key`, `POST /notifications/push/subscribe`, `POST /notifications/push/unsubscribe`, `POST /notifications/push/test` |
 | **Pacientes & Aniversariantes** | `GET/POST/PUT/DELETE /patients`, `GET /patients/:id/evolutions`, `GET /birthdays` |
 | **Agendamentos** | `GET/POST/PUT/DELETE /appointments`, `POST /appointments/:id/baixa` |
 | **Avaliações & Fichas** | `GET/POST/PUT/DELETE /custom-modules`, `/form-templates`, `/patients/:patientId/form-records` |
 | **Assinatura & NPS Públicos** | `GET/POST /public/evaluations/:token(/sign)`, `GET/POST /public/satisfaction-surveys/:token` |
 | **Relatórios com IA** | `POST /patients/:patientId/ai-report`, `POST /patients/:patientId/evolution-ai-report`, `GET/POST /patients/:patientId/saved-reports` |
-| **Financeiro & Folha** | `GET/POST/PUT/DELETE /financial-records`, `GET /financial-records/payroll/preview`, `POST /financial-records/payroll/generate` |
+| **Financeiro & Folha** | `GET/POST/PUT/DELETE /financial-records` (paginado + estorno), `GET /financial-records/payroll/preview`, `POST /financial-records/payroll/generate` |
 | **Empresas & Equipe** | `GET/POST/PUT/DELETE /companies`, `GET/POST/PUT/DELETE /team`, `GET /team/quota` |
 | **Assinaturas & Mercado Pago** | `GET/POST/PUT/DELETE /subscription-invoices`, `POST .../pix`, `POST .../checkout`, `POST /webhooks/mercadopago` |
 | **Configurações (Superadmin)** | `GET/POST /system-settings`, `POST /system-settings/test-mercadopago` |
+
+---
+
+## 🧪 Testes & Padrões de Engenharia
+
+- **Suíte funcional Japa (`node ace test`)**: cobre isolamento multi-tenant e RBAC, paginação/estorno financeiro, integridade/expiração de assinatura pública, elegibilidade de novidades, anti-SSRF em Web Push e lembretes do `PushSchedulerService`.
+- **Guia de Padrões**: consulte [BACKEND_STANDARDS.md](./BACKEND_STANDARDS.md) antes de criar ou alterar rotas, controllers, validators, services ou migrations.
 
 ---
 
